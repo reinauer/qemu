@@ -199,6 +199,7 @@ struct DisasContext {
     bool bhrb_enable;
     ppc_spr_t *spr_cb; /* Needed to check rights for mfspr/mtspr */
     int singlestep_flags;
+    bool sc_fast_model;     /* G3/G4 exception model: sc_fast_ok() */
     uint32_t flags;
     uint64_t insns_flags;
     uint64_t insns_flags2;
@@ -5011,6 +5012,8 @@ static void ppc_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
     ctx->dr = (hflags >> HFLAGS_DR) & 1;
     ctx->hv = (hflags >> HFLAGS_HV) & 1;
     ctx->insns_flags = env->insns_flags;
+    ctx->sc_fast_model = env->excp_model == POWERPC_EXCP_7xx ||
+                         env->excp_model == POWERPC_EXCP_74xx;
     ctx->insns_flags2 = env->insns_flags2;
     ctx->access_type = -1;
     ctx->need_access_type = !mmu_is_64bit(env->mmu_model);
