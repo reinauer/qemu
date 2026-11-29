@@ -230,6 +230,26 @@ TRANS64(MTMSRD, do_mtmsr, true)
  * System Call and Return from Interrupt Instructions
  */
 
+#if !defined(CONFIG_USER_ONLY)
+/*
+ * sc without the exception round trip: for the 7xx and 74xx exception
+ * models (G3, G4), sc 0 only (sc 1 is the pegasos2 VOF hypercall), and not
+ * under icount/replay or single-stepping. QEMU_PPC_FAST_SC=0 turns it off.
+ */
+static bool sc_fast_ok(DisasContext *ctx)
+{
+    static int on = -1;
+
+    if (on < 0) {
+        const char *e = getenv("QEMU_PPC_FAST_SC");
+        on = !(e && *e == '0');
+    }
+    return on && ctx->sc_fast_model &&
+           !(tb_cflags(ctx->base.tb) & CF_USE_ICOUNT) &&
+           !ctx->singlestep_flags;
+}
+#endif
+
 static bool do_SC(DisasContext *ctx, arg_SC *a, uint32_t excp)
 {
     uint32_t lev;
@@ -240,6 +260,15 @@ static bool do_SC(DisasContext *ctx, arg_SC *a, uint32_t excp)
      * for Ultravisor which TCG does not support, so just ignore the top 6.
      */
     lev = a->lev & 0x1;
+#if !defined(CONFIG_USER_ONLY)
+    if (lev == 0 && sc_fast_ok(ctx)) {
+        /* deliver it here and go on at the vector (helper_sc_fast) */
+        gen_update_nip(ctx, ctx->cia);
+        gen_helper_sc_fast(tcg_env, tcg_constant_i32(lev));
+        ctx->base.is_jmp = DISAS_CHAIN;
+        return true;
+    }
+#endif
     gen_exception_err(ctx, excp, lev);
     return true;
 }
