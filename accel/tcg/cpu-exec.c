@@ -253,6 +253,8 @@ static inline TranslationBlock *tb_lookup(CPUState *cpu, TCGTBCPUState s)
     tb = qatomic_read(&jc->array[hash].tb);
     if (likely(tb &&
                jc->array[hash].pc == s.pc &&
+               jc->array[hash].gen ==
+                   jc->class_gen[(s.pc >> TARGET_PAGE_BITS) & (TB_JMP_CLASSES - 1)] &&
                tb->cs_base == s.cs_base &&
                tb->flags == s.flags &&
                tb_cflags(tb) == s.cflags)) {
@@ -265,6 +267,7 @@ static inline TranslationBlock *tb_lookup(CPUState *cpu, TCGTBCPUState s)
     }
 
     jc->array[hash].pc = s.pc;
+    jc->array[hash].gen = jc->class_gen[(s.pc >> TARGET_PAGE_BITS) & (TB_JMP_CLASSES - 1)];
     qatomic_set(&jc->array[hash].tb, tb);
 
 hit:
@@ -1000,6 +1003,8 @@ cpu_exec_loop(CPUState *cpu, SyncClocks *sc)
                 h = tb_jmp_cache_hash_func(s.pc);
                 jc = cpu->tb_jmp_cache;
                 jc->array[h].pc = s.pc;
+                jc->array[h].gen =
+                    jc->class_gen[(s.pc >> TARGET_PAGE_BITS) & (TB_JMP_CLASSES - 1)];
                 qatomic_set(&jc->array[h].tb, tb);
             }
 
