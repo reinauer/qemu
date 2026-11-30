@@ -31,6 +31,7 @@
 
 #include "exec/translator.h"
 #include "exec/translation-block.h"
+#include "exec/tb-site.h"
 #include "exec/log.h"
 #include "qemu/atomic128.h"
 #include "spr_common.h"
@@ -2652,6 +2653,33 @@ static void gen_lookup_and_goto_ptr(DisasContext *ctx)
 
         tcg_gen_lookup_and_goto_ptr();
     }
+}
+
+/*
+ * An indirect jump (blr, bctr and their conditional forms) that
+ * remembers its last target (exec/tb-site.h): when the new target is the
+ * same address, its block is still valid and its page's TLB class has not
+ * been flushed since, the jump goes straight into that block; otherwise
+ * helper_lookup_tb_site looks it up and remembers it. AmigaOS 4 calls
+ * every library function through an interface table, millions of indirect
+ * jumps a second. The block's flags need no check: within a block they
+ * are the block's own (anything that changes them ends it).
+ */
+static void gen_lookup_site_and_goto_ptr(DisasContext *ctx)
+{
+    TBSite *site = NULL;
+
+    if (!ctx->singlestep_flags && !(ctx->base.tb->flags & CF_NO_GOTO_PTR) &&
+        !(tb_cflags(ctx->base.tb) & (CF_USE_ICOUNT | CF_PCREL))) {
+        site = tb_site_new();
+    }
+    if (!site) {
+        gen_lookup_and_goto_ptr(ctx);
+        return;
+    }
+    TCGv_i64 pc = tcg_temp_new_i64();
+    tcg_gen_extu_tl_i64(pc, cpu_nip);
+    tcg_gen_lookup_site_and_goto_ptr(site, pc);
 }
 
 /***                                Branch                                 ***/

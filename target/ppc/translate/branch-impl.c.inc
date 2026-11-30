@@ -32,6 +32,25 @@ static bool trans_RFEBB(DisasContext *ctx, arg_XL_s *arg)
 }
 #endif
 
+#if !defined(CONFIG_USER_ONLY)
+/*
+ * A branch to itself (the AmigaOS 4 kernel's idle loop is
+ * "b .") can only be left by an interrupt, so the CPU may sleep until one
+ * is pending instead of spinning on the host (helper_idle_branch). Not
+ * under icount/replay or single-stepping. QEMU_PPC_IDLE=0 turns it off.
+ */
+static bool idle_branch_ok(DisasContext *ctx)
+{
+    static int on = -1;
+
+    if (on < 0) {
+        const char *e = getenv("QEMU_PPC_IDLE");
+        on = !(e && *e == '0');
+    }
+    return on && !(tb_cflags(ctx->base.tb) & CF_USE_ICOUNT) && !ctx->singlestep_flags;
+}
+#endif
+
 static bool trans_B(DisasContext *ctx, arg_I_b *a)
 {
     target_ulong target, li;
@@ -50,6 +69,13 @@ static bool trans_B(DisasContext *ctx, arg_I_b *a)
     } else {
         gen_update_branch_history(ctx, ctx->cia, NULL, BHRB_TYPE_OTHER);
     }
+#if !defined(CONFIG_USER_ONLY)
+    if (target == ctx->cia && !a->lk && idle_branch_ok(ctx)) {
+        /* "b ." waits for an interrupt: the CPU sleeps until one comes */
+        gen_update_nip(ctx, ctx->cia);
+        gen_helper_idle_branch(tcg_env);
+    }
+#endif
     gen_goto_tb(ctx, 0, target);
     ctx->base.is_jmp = DISAS_NORETURN;
 
@@ -177,7 +203,7 @@ static bool bcond_helper(DisasContext *ctx, int type, uint32_t bo, int bi,
         } else {
             tcg_gen_andi_tl(cpu_nip, target, ~3);
         }
-        gen_lookup_and_goto_ptr(ctx);
+        gen_lookup_site_and_goto_ptr(ctx);
     }
     if ((bo & 0x14) != 0x14) {
         /* fallthrough case */
