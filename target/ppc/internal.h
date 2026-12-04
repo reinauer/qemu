@@ -343,4 +343,9 @@ size_t ppc_get_note_size(const CPUState *cs, int class, int machine,
                          int nr_cpus);
 #endif
 
+/* FP on the host FPU (fpu_hardfloat.c.inc): 0 off, 1 on, 2 check */
+int ppc_hardfloat_mode(void);
+extern int ppc_hf_mode;
+extern uint64_t ppc_hf_stat_fast[], ppc_hf_stat_slow[];
+
 #endif /* PPC_INTERNAL_H */
