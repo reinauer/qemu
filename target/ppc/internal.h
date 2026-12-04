@@ -331,4 +331,9 @@ static inline int ger_pack_masks(int pmsk, int ymsk, int xmsk)
 TCGTBCPUState ppc_get_tb_cpu_state(CPUState *cs);
 #endif
 
+/* FP on the host FPU (fpu_hardfloat.c.inc): 0 off, 1 on, 2 check */
+int ppc_hardfloat_mode(void);
+extern int ppc_hf_mode;
+extern uint64_t ppc_hf_stat_fast[], ppc_hf_stat_slow[];
+
 #endif /* PPC_INTERNAL_H */
