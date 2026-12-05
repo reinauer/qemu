@@ -1018,6 +1018,7 @@ static bool trans_MULLWO(DisasContext *ctx, arg_MULLWO *a)
     if (is_isa300(ctx)) {
         tcg_gen_mov_tl(cpu_ov32, cpu_ov);
     }
+    gen_so_written(ctx);
     tcg_gen_or_tl(cpu_so, cpu_so, cpu_ov);
 
     if (unlikely(a->rc)) {
@@ -1056,6 +1057,9 @@ static bool do_dive(DisasContext *ctx, arg_XO *a,
                      void (*helper)(TCGv, TCGv_ptr, TCGv, TCGv, TCGv_i32))
 {
     REQUIRE_INSNS_FLAGS2(ctx, DIVE_ISA206);
+    if (a->oe) {
+        gen_so_written(ctx);   /* the helper may set XER[SO] */
+    }
     helper(cpu_gpr[a->rt], tcg_env, cpu_gpr[a->ra], cpu_gpr[a->rb],
            tcg_constant_i32(a->oe));
     if (unlikely(a->rc)) {
@@ -1146,6 +1150,7 @@ static bool trans_MULLDO(DisasContext *ctx, arg_MULLD *a)
     if (is_isa300(ctx)) {
         tcg_gen_mov_tl(cpu_ov32, cpu_ov);
     }
+    gen_so_written(ctx);
     tcg_gen_or_tl(cpu_so, cpu_so, cpu_ov);
 
     if (unlikely(a->rc)) {

@@ -93,6 +93,12 @@ static bool bcond_helper(DisasContext *ctx, int type, uint32_t bo, int bi,
     TCGLabel *l1;
     TCGv target;
     target_long bhrb_type = BHRB_TYPE_OTHER;
+    /* a fused compare (ctx->fuse): what the not-taken path writes */
+    bool fuse_l1 = false;
+    target_ulong fuse_set = 0, fuse_oc_true = 0, fuse_oc_false = 0;
+    TCGCond fuse_oc = TCG_COND_EQ;
+    TCGv fuse_a = NULL, fuse_b = NULL;
+    int fuse_f = 0;
 
     if (type == BCOND_IM && bh != -1) {
         /* BCOND_IM should never use bh */
@@ -173,7 +179,51 @@ static bool bcond_helper(DisasContext *ctx, int type, uint32_t bo, int bi,
         }
         bhrb_type |= BHRB_TYPE_COND;
     }
-    if ((bo & 0x10) == 0) {
+    if (ctx->fuse.pending) {
+        /*
+         * Fused with the compare before (fuse_branch_ok held for this very
+         * instruction): branch on the operands; the CR field is written on
+         * each path from what the outcome says (one bit known; the other
+         * two told apart by one more comparison), so it is exactly what
+         * the compare would have written.
+         */
+        int sgn = ctx->fuse.sgn, f = ctx->fuse.crf;
+        TCGv a = ctx->fuse.a, b = ctx->fuse.b;
+        TCGCond lt = sgn ? TCG_COND_LT : TCG_COND_LTU;
+        TCGCond gt = sgn ? TCG_COND_GT : TCG_COND_GTU;
+        TCGCond c;
+        target_ulong set, oc_true, oc_false;   /* CR bits */
+        TCGCond oc;                            /* tells the other two apart */
+        TCGv v = tcg_temp_new();
+
+        g_assert(fuse_branch_ok(ctx->opcode, f) && (bo & 0x14) == 0x04 &&
+                 (bi >> 2) == f);
+        ctx->fuse.pending = false;
+        switch (bi & 3) {
+        case 0:  /* LT */
+            c = lt; set = CRF_LT; oc = gt; oc_true = CRF_GT; oc_false = CRF_EQ;
+            break;
+        case 1:  /* GT */
+            c = gt; set = CRF_GT; oc = lt; oc_true = CRF_LT; oc_false = CRF_EQ;
+            break;
+        default: /* EQ */
+            c = TCG_COND_EQ; set = CRF_EQ; oc = lt; oc_true = CRF_LT; oc_false = CRF_GT;
+            break;
+        }
+        /* to l1 (not taken) when the bit is not what the branch wants */
+        tcg_gen_brcond_tl((bo & 0x8) ? tcg_invert_cond(c) : c, a, b, l1);
+        if (bo & 0x8) {
+            tcg_gen_movi_tl(v, set);
+        } else {
+            tcg_gen_movcond_tl(oc, v, a, b, tcg_constant_tl(oc_true),
+                               tcg_constant_tl(oc_false));
+        }
+        gen_crf_with_so(ctx, f, v);
+        fuse_l1 = true;
+        fuse_set = set; fuse_oc = oc; fuse_oc_true = oc_true;
+        fuse_oc_false = oc_false; fuse_a = a; fuse_b = b; fuse_f = f;
+        bhrb_type |= BHRB_TYPE_COND;
+    } else if ((bo & 0x10) == 0) {
         /* Test CR */
         uint32_t mask = 0x08 >> (bi & 0x03);
         TCGv_i32 temp = tcg_temp_new_i32();
@@ -208,6 +258,18 @@ static bool bcond_helper(DisasContext *ctx, int type, uint32_t bo, int bi,
     if ((bo & 0x14) != 0x14) {
         /* fallthrough case */
         gen_set_label(l1);
+        if (fuse_l1) {
+            /* not taken: the bit is the opposite of what the branch wanted */
+            TCGv v = tcg_temp_new();
+            if (bo & 0x8) {
+                tcg_gen_movcond_tl(fuse_oc, v, fuse_a, fuse_b,
+                                   tcg_constant_tl(fuse_oc_true),
+                                   tcg_constant_tl(fuse_oc_false));
+            } else {
+                tcg_gen_movi_tl(v, fuse_set);
+            }
+            gen_crf_with_so(ctx, fuse_f, v);
+        }
         gen_goto_tb(ctx, 1, ctx->base.pc_next);
     }
     ctx->base.is_jmp = DISAS_NORETURN;
