@@ -336,6 +336,9 @@ static inline int ger_pack_masks(int pmsk, int ymsk, int xmsk)
 TCGTBCPUState ppc_get_tb_cpu_state(CPUState *cs);
 #endif
 
+/* XER[SO] in the TB's cs_base (QEMU_PPC_SO_FLAG, translate.c) */
+extern bool ppc_cel_so_flag;
+
 #ifndef CONFIG_USER_ONLY
 void ppc_get_dump_info(const CPUState *cs, ArchDumpInfo *info,
                        const GuestPhysBlockList *guest_phys_blocks);
