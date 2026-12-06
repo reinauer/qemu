@@ -279,6 +279,11 @@ HF_TARGET static inline bool hf_madd(uint64_t a, uint64_t b, uint64_t c,
     /* r == x*y + z  <=>  r - s == se + pl; both pairs are (RN(v), v - RN(v)) */
     *ix = !(d == q && de == qe);
     if (negr) {
+        /*
+         * clang on AArch64 folds -fma() into fnmadd, -(x * y) - z, which
+         * gives +0 instead of -0 when x * y + z cancels exactly
+         */
+        HF_OPAQUE(r);
         r = -r;
     }
     if (single) {
