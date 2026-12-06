@@ -135,6 +135,37 @@ The following modifications are made to QEMU for UAE support:
 - `meson.build` - Shared library build support
 - `meson_options.txt` - `qemu_uae` build option
 
+## PowerPC Speed-ups
+
+The PowerPC CPU emulation includes speed-ups by
+[orgin](https://github.com/orgin), first written for a QEMU 11.0.1 tree tuned
+for AmigaOS 4. Each one produces the same guest-visible results as stock QEMU.
+Each can be turned off with an environment variable set before the host
+emulator starts (for example `QEMU_PPC_HARDFLOAT=0`), which is useful for
+A/B comparisons and for ruling one out when debugging.
+
+| Variable | Speed-up | Applies to |
+| --- | --- | --- |
+| `QEMU_PPC_HARDFLOAT` | `fadd`, `fsub`, `fmul`, `fdiv`, the fused multiply-adds, `frsp`, `fctiw[z]` and `fcmpu` on the host FPU when the result is provably identical to softfloat's; everything else uses softfloat. `=check` runs both paths and aborts on any difference. Off on x86 hosts without FMA and on hosts other than x86 and AArch64. | 603e, 604e |
+| `QEMU_PPC_FPCONV` | Single/double conversion of `lfs`/`stfs` in generated code (`=check` compares with the helper) | 603e, 604e |
+| `QEMU_PPC_TB_SITES` | Each `blr`/`bctr` remembers its last two targets and jumps straight to them | 603e, 604e |
+| `QEMU_PPC_TB_SITES_DIRECT` | The same for direct branches to another page | 603e, 604e |
+| `QEMU_PPC_TB_TABLE` | Shared table checked when both remembered targets miss | 603e, 604e |
+| `QEMU_PPC_CR_FUSE` | A compare followed by a branch on its CR field becomes one host compare and jump | 603e, 604e |
+| `QEMU_PPC_SO_FLAG` | XER[SO] is part of the translation block key, so compares need not read it | 603e, 604e |
+| `QEMU_PPC_IDLE` | A `b .` loop with external interrupts enabled sleeps until an interrupt arrives | 603e, 604e |
+| `QEMU_PPC_TLB_CLASSES` | `tlbie` flushes only its TLB congruence class instead of the whole TLB | 604e (hash MMU) |
+| `QEMU_PPC_FAST_SC` | `sc` delivered from translated code | G3/G4 only; inactive for 603e/604e |
+
+Two further changes have no switch: interrupt checks after exceptions,
+`rfi` and `mtmsr` skip the global lock when no interrupt is pending, and
+`mtmsr`/`rfi` no longer request a TB exit (the translator already ends the
+block there).
+
+Diagnostics: `QEMU_PPC_TB_STATS=1` prints jump-site miss reasons at exit.
+`QEMU_PPC_HARDFLOAT=check` prints at exit how many operations took the fast
+path.
+
 ## Version History
 
 - **3.8.2** - QEMU 11.0 port (this version)
@@ -143,6 +174,7 @@ The following modifications are made to QEMU for UAE support:
 ## Credits
 
 - Original QEMU-UAE implementation by [Frode Solheim](https://github.com/FrodeSolheim)
+- PowerPC speed-ups by [orgin](https://github.com/orgin)
 - QEMU project: https://www.qemu.org/
 - WinUAE: https://www.winuae.net/
 - FS-UAE: https://fs-uae.net/
