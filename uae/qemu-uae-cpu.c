@@ -34,6 +34,11 @@
 #include "system/address-spaces.h"
 #include "system/reset.h"
 #include "exec/tb-flush.h"
+#include "exec/target_page.h"
+#include "exec/translation-block.h"
+#include "exec/memop.h"
+#include "system/physmem.h"
+#include "qemu/bswap.h"
 #include "cpu.h"
 #include "helper_regs.h"
 #include "qemu-uae.h"
@@ -219,6 +224,9 @@ static void qemu_uae_unlock_if_needed(void)
 typedef struct UAEMemoryRegion {
     Object parent_obj;
     MemoryRegion mr;
+    uint8_t *host;                 /* uae_hostmem_ops only: host bytes, */
+    hwaddr base;                   /* guest address */
+    uint64_t size;                 /* and length of the region */
 } UAEMemoryRegion;
 
 #define TYPE_UAE_MEMORY_REGION "uae-memory-region"
@@ -236,42 +244,505 @@ static void uae_memory_region_register_types(void)
 
 type_init(uae_memory_region_register_types)
 
+/*
+ * UAE can map the same host memory at more than one guest address. In the
+ * tested CyberStorm PPC configuration (128 MB board RAM at 0x08000000) the
+ * 512 KB boot area at 0xfff00000 shares its host bytes with guest 0x0ff80000.
+ * Two ram_ptr regions over one host buffer are two RAMBlocks. TCG files a
+ * translation under the RAMBlock its host lookup returns, but a store
+ * invalidates code only through the RAMBlock it went through, so code written
+ * through one alias can keep running stale translations.
+ *
+ * For accepted mappings, host memory (UAE allocates it) is therefore covered
+ * by backing RAM regions, mapped only via aliases, whose host ranges never
+ * overlap. An accepted host-backed guest region is built from aliases into
+ * them: the parts of its host range that existing backings cover alias those
+ * backings, each uncovered gap gets a new backing. QEMU rounds a RAMBlock's
+ * length up to a multiple of the larger of the host and target page size, so
+ * a new backing must be a multiple of that long; then each byte
+ * covered by a backing belongs to one retained backing, whatever the mapping
+ * order. Backings are never released. A full remap first prepares the
+ * backings of usable plans, largest host ranges first, to reduce splitting,
+ * and then maps the regions in the caller's order, creating any further
+ * backing a region still needs.
+ *
+ * TCG needs a whole guest page at a page-aligned offset in its RAMBlock, so
+ * a piece is used only when its guest address and its offset in the backing
+ * are equal modulo the target page size. Splitting can add dispatch sections
+ * (section indices are 16 bits wide), so a plan of more than one piece is
+ * refused when the pieces of all mapped regions (an unsplit region counts
+ * once) would exceed UAE_MAX_PIECES, a budget well below that limit. A plan
+ * that needs a new backing whose length is not a page multiple is refused
+ * too. A refused region is not mapped through a RAMBlock (that could give
+ * overlapping host bytes a second RAM address): it is mapped as I/O on its
+ * host bytes (uae_hostmem_ops below), and the log says so. A full remap
+ * removes all regions, checks each plan (piece budget included, with no
+ * region mapped) and creates the backings of the usable ones. It then maps
+ * the regions, planning and checking each again over the backings present
+ * then (the budget counts the regions mapped before) and creating the
+ * backings that plan still needs: a region refused in the first pass can be
+ * mapped, and one refused now can leave a backing for its gaps. A backing is
+ * mapped only through the regions that use it.
+ *
+ * The backing table and the piece lists grow on demand: host memory is never
+ * mapped as indirect I/O: stores that indirect_write() forwards to UAE bypass
+ * QEMU's RAM code invalidation. Only a NULL host or size 0 selects that path.
+ */
+typedef struct UAEbacking {
+    UAEMemoryRegion *owner;
+    uintptr_t host;
+    uint64_t size;
+} UAEbacking;
+
 struct UAEregion
 {
-    struct MemoryRegion *region;
+    struct MemoryRegion *region;   /* mapped MR: alias, container or I/O */
     hwaddr addr;
     unsigned int size;
+    void *host;                    /* from UAE; NULL or size 0: indirect I/O */
+    int npieces;                   /* > 0: region is a container of pieces */
+    UAEMemoryRegion **pieces;      /* g_new'd, npieces entries */
+    char name[64];
 };
 
 static struct UAEregion added_regions[MAX_MEMORY_REGIONS + 1];
+static UAEbacking *backings;       /* g_renew'd, never shrinks */
+static int nbackings, backings_cap;
+
+/* Backing index covering host address h, or -1. */
+static int uae_backing_at(uintptr_t h)
+{
+    for (int b = 0; b < nbackings; b++) {
+        if (h >= backings[b].host &&
+            (uint64_t)(h - backings[b].host) < backings[b].size) {
+            return b;
+        }
+    }
+    return -1;
+}
+
+/* Lowest backing start in (h, end), or end when none starts there. */
+static uintptr_t uae_next_backing_start(uintptr_t h, uintptr_t end)
+{
+    uintptr_t next = end;
+    for (int b = 0; b < nbackings; b++) {
+        if (backings[b].host > h && backings[b].host < next) {
+            next = backings[b].host;
+        }
+    }
+    return next;
+}
+
+static int uae_backing_new(uintptr_t h, uint64_t size, const char *name)
+{
+    int b = nbackings;
+    if (b == backings_cap) {
+        backings_cap = backings_cap ? backings_cap * 2 : 16;
+        backings = g_renew(UAEbacking, backings, backings_cap);
+    }
+    backings[b].owner = (UAEMemoryRegion *)object_new(TYPE_UAE_MEMORY_REGION);
+    memory_region_init_ram_ptr(&backings[b].owner->mr, OBJECT(backings[b].owner),
+                               name, size, (void *)h);
+    backings[b].host = h;
+    backings[b].size = size;
+    nbackings++;
+    uae_log("QEMU: backing %02d %p [+%8x] '%s'\n", b, (void *)h,
+            (uint32_t)size, name);
+    return b;
+}
+
+/*
+ * Host bytes [h, h + len) were stored to through a uae_hostmem_ops region.
+ * Do for each backing that covers some of them what a RAM store does
+ * (invalidate_and_set_dirty() in system/physmem.c): invalidate the code
+ * translated from them and mark them dirty. Called with the BQL held.
+ */
+static void uae_host_stored(uintptr_t h, uint64_t len)
+{
+    uintptr_t end = h + len;
+
+    while (h < end) {
+        int b = uae_backing_at(h);
+        uintptr_t next = b < 0 ? uae_next_backing_start(h, end)
+                               : MIN(end, backings[b].host +
+                                          (uintptr_t)backings[b].size);
+        if (b >= 0) {
+            MemoryRegion *mr = &backings[b].owner->mr;
+            ram_addr_t ra = memory_region_get_ram_addr(mr) +
+                            (h - backings[b].host);
+            uint8_t mask = memory_region_get_dirty_log_mask(mr);
+
+            if (mask) {
+                mask = physical_memory_range_includes_clean(ra, next - h, mask);
+            }
+            if (mask & (1 << DIRTY_MEMORY_CODE)) {
+                tb_invalidate_phys_range(NULL, ra, ra + (next - h) - 1);
+                mask &= ~(1 << DIRTY_MEMORY_CODE);
+            }
+            physical_memory_set_dirty_range(ra, next - h, mask);
+        }
+        h = next;
+    }
+}
+
+/*
+ * I/O on the host bytes of a region the planner refused (opaque: its
+ * UAEMemoryRegion). TCG translates code fetched from I/O as a one-insn TB
+ * that is not entered in the physical TB hash (tb_gen_code()); stores
+ * invalidate the code translated through the backings, see
+ * uae_host_stored(). Subpage dispatch does not clip an I/O access to the
+ * visible part of the region (address_space_translate_internal() clips only
+ * RAM), so an access can run past the region's end or into a region mapped
+ * over it. Only the leading bytes that the system address space resolves to
+ * this region are served here (none if the first byte no longer resolves to
+ * this region); the rest goes through the address space. If
+ * uae_hostmem_own() refuses the rest, nothing of the transfer is served
+ * here; an error the address space returns for the rest after that check
+ * does not undo the bytes served here. uae_hostmem_accepts() checks the
+ * bytes from this region to the end of the transfer it is passed in the
+ * current map, refused regions like clipped RAM, so subpage_accepts()
+ * refuses a transfer that reaches unassigned space through refused regions
+ * or RAM before any byte of it is stored, also when it starts in an earlier
+ * region of the page. TCG can split an unaligned access into several
+ * transfers, each checked and completed on its own: a refused transfer
+ * does not undo the earlier ones and, on the 32-bit PPC models, does not
+ * stop the later ones either (a refused load transfer reads as 0). A
+ * subpage built for an earlier map walks that map: RAM and other I/O that
+ * it reaches directly are checked and served there (accepted regions are
+ * RAM as before), but this callback checks its whole transfer in the
+ * current map and forwards the rest there, also RAM, so one access can use
+ * both maps. Other I/O is checked one transaction at a time, sized by its
+ * guest address (execution sizes it by the region offset, as before); a
+ * hole inside a checked transaction is not seen. QEMU sizes the transfer
+ * passed here from the bytes left, not clipped to the region as RAM is.
+ * More generally, QEMU treats this region as I/O, not as RAM, in all its
+ * memory paths (TLB and subpage dispatch, buffer walks, fixed-width
+ * physical accesses), so an access, also one inside the region, can be
+ * split, checked, refused and partly completed differently than when the
+ * region was RAM: other I/O can receive other bytes and sizes, other host
+ * bytes can be written, and the whole access can pass where it failed with
+ * RAM or the other way round. The callbacks below copy the host bytes with
+ * memcpy(), which gives no single-copy atomicity guarantee, and resolve
+ * every transfer, also one that a map change overtook after dispatch, in
+ * the map in effect when they run; a RAM access can differ in both. This
+ * code does not try to reproduce the RAM behaviour there.
+ */
+static const MemoryRegionOps uae_hostmem_ops;
+
+/* Leading bytes of [addr, addr + size) of region o, at guest address
+ * o->base + addr, that the system address space resolves to o itself. */
+static unsigned uae_hostmem_run(UAEMemoryRegion *o, hwaddr addr,
+                                unsigned size, bool is_write,
+                                MemTxAttrs attrs)
+{
+    unsigned n = 0;
+
+    while (n < size && addr + n < o->size) {
+        hwaddr xlat, l = 1;
+        MemoryRegion *mr = address_space_translate(&address_space_memory,
+                                                   o->base + addr + n, &xlat,
+                                                   &l, is_write, attrs);
+        if (mr != &o->mr || xlat != addr + n) {
+            break;
+        }
+        n++;
+    }
+    return n;
+}
+
+/* Whether the current map accepts len bytes at guest address a, walked as
+ * flatview_access_valid() walks a transfer, except that the visible bytes
+ * of refused regions are skipped like clipped RAM; other I/O is checked
+ * one transaction at a time, sized from what is left of len. */
+static bool uae_hostmem_valid(hwaddr a, uint64_t len, bool is_write,
+                              MemTxAttrs attrs)
+{
+    while (len) {
+        hwaddr xlat, l = len;
+        MemoryRegion *mr = address_space_translate(&address_space_memory, a,
+                                                   &xlat, &l, is_write,
+                                                   attrs);
+        if (mr->ops == &uae_hostmem_ops) {
+            l = uae_hostmem_run(mr->opaque, xlat, len, is_write, attrs);
+            if (!l) {
+                return false;
+            }
+        } else if (!memory_access_is_direct(mr, is_write, attrs)) {
+            l = memory_access_size(mr, l, a);
+            if (!memory_region_access_valid(mr, xlat, l, is_write, attrs)) {
+                return false;
+            }
+        }
+        len -= l;
+        a += l;
+    }
+    return true;
+}
+
+/* Bytes of the transfer at addr (as passed to the callback) that region o
+ * serves itself, or -1 if that transfer is refused. The callback does not
+ * know the map that dispatched the access: if addr no longer resolves to o
+ * (the map changed after the access was dispatched), o serves none of it
+ * and the whole transfer is resolved against the map in effect when the
+ * callback runs. */
+static int uae_hostmem_own(UAEMemoryRegion *o, hwaddr addr, unsigned size,
+                           bool is_write, MemTxAttrs attrs)
+{
+    unsigned n;
+
+    RCU_READ_LOCK_GUARD();
+    n = uae_hostmem_run(o, addr, size, is_write, attrs);
+    if (n < size && !uae_hostmem_valid(o->base + addr + n, size - n,
+                                       is_write, attrs)) {
+        return -1;
+    }
+    return n;
+}
+
+static bool uae_hostmem_accepts(void *opaque, hwaddr addr, unsigned size,
+                                bool is_write, MemTxAttrs attrs)
+{
+    return uae_hostmem_own(opaque, addr, size, is_write, attrs) >= 0;
+}
+
+static MemTxResult uae_hostmem_read(void *opaque, hwaddr addr,
+                                    uint64_t *data, unsigned size,
+                                    MemTxAttrs attrs)
+{
+    UAEMemoryRegion *o = opaque;
+    uint8_t buf[8];
+    int n = uae_hostmem_own(o, addr, size, false, attrs);
+    MemTxResult res = MEMTX_OK;
+
+    if (n < 0) {
+        *data = 0;
+        return MEMTX_DECODE_ERROR;
+    }
+    memcpy(buf, o->host + addr, n);
+    if (n < size) {
+        res = address_space_read(&address_space_memory, o->base + addr + n,
+                                 attrs, buf + n, size - n);
+    }
+    *data = ldn_be_p(buf, size);
+    return res;
+}
+
+static MemTxResult uae_hostmem_write(void *opaque, hwaddr addr,
+                                     uint64_t data, unsigned size,
+                                     MemTxAttrs attrs)
+{
+    UAEMemoryRegion *o = opaque;
+    uint8_t buf[8];
+    int n = uae_hostmem_own(o, addr, size, true, attrs);
+
+    if (n < 0) {
+        return MEMTX_DECODE_ERROR;
+    }
+    stn_be_p(buf, size, data);
+    if (n) {
+        memcpy(o->host + addr, buf, n);
+        uae_host_stored((uintptr_t)o->host + addr, n);
+    }
+    if (n < size) {
+        return address_space_write(&address_space_memory, o->base + addr + n,
+                                   attrs, buf + n, size - n);
+    }
+    return MEMTX_OK;
+}
+
+static const MemoryRegionOps uae_hostmem_ops = {
+    .read_with_attrs = uae_hostmem_read,
+    .write_with_attrs = uae_hostmem_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid = {
+        .min_access_size = 1,
+        .max_access_size = 8,
+        .unaligned = true,
+        .accepts = uae_hostmem_accepts,
+    },
+    .impl = {
+        .min_access_size = 1,
+        .max_access_size = 8,
+        .unaligned = true,
+    },
+};
+
+typedef struct UAEpiece {
+    uint64_t off;     /* offset in the guest region */
+    uint64_t size;
+    int backing;      /* -1 in a dry plan: a new backing would start here */
+    uint64_t boff;    /* offset in the backing */
+} UAEpiece;
+
+/* Budget for split plans (unsplit regions count once), well below the
+ * 65536 sections a 16-bit section index allows */
+#define UAE_MAX_PIECES 4096
+
+/* Split host range [h, h + size) into pieces over existing backings, creating
+ * backings for the uncovered gaps (a dry plan only describes them). Returns
+ * the piece count; *out is g_new'd. */
+static int uae_plan(uintptr_t h, uint64_t size, const char *name, bool dry,
+                    UAEpiece **out)
+{
+    uintptr_t cur = h, end = h + size;
+    int n = 0, cap = 4;
+    UAEpiece *p = g_new(UAEpiece, cap);
+
+    if (end < h) {
+        uae_log("QEMU: host range %p [+%8x] wraps the address space\n",
+                (void *)h, (uint32_t)size);
+        abort();
+    }
+    while (cur < end) {
+        int b = uae_backing_at(cur);
+        uint64_t len;
+        if (b < 0 && !dry) {
+            b = uae_backing_new(cur, uae_next_backing_start(cur, end) - cur, name);
+        }
+        len = b < 0 ? (uint64_t)(uae_next_backing_start(cur, end) - cur)
+                    : MIN((uint64_t)(end - cur),
+                          backings[b].size - (uint64_t)(cur - backings[b].host));
+        if (n == cap) {
+            cap *= 2;
+            p = g_renew(UAEpiece, p, cap);
+        }
+        p[n].off = cur - h;
+        p[n].size = len;
+        p[n].backing = b;
+        p[n].boff = b < 0 ? 0 : cur - backings[b].host;
+        n++;
+        cur += len;
+    }
+    *out = p;
+    return n;
+}
+
+/* NULL if the n pieces of a dry plan for a region at guest address start
+ * can be mapped, else the reason why not. QEMU rounds a backing RAMBlock's
+ * length up to a multiple of round + 1. */
+static const char *uae_plan_unusable(hwaddr start, const UAEpiece *p, int n)
+{
+    uint64_t mask = qemu_target_page_size() - 1;
+    uint64_t round = MAX(qemu_real_host_page_size(),
+                         qemu_target_page_size()) - 1;
+    int mapped = 0;
+
+    for (int k = 0; k < n; k++) {
+        if ((start + p[k].off - p[k].boff) & mask) {
+            return "host and guest page offsets differ";
+        }
+        if (p[k].backing < 0 && (p[k].size & round)) {
+            return "a new backing would not be a page multiple long";
+        }
+    }
+    for (int i = 0; i < MAX_MEMORY_REGIONS; i++) {
+        if (added_regions[i].region) {
+            mapped += added_regions[i].npieces ? added_regions[i].npieces : 1;
+        }
+    }
+    if (n > 1 && mapped + n > UAE_MAX_PIECES) {
+        return "too many pieces";
+    }
+    return NULL;
+}
+
+static void uae_region_delete(struct UAEregion *mem)
+{
+    memory_region_del_subregion(get_system_memory(), mem->region);
+    for (int i = 0; i < mem->npieces; i++) {
+        memory_region_del_subregion(mem->region, &mem->pieces[i]->mr);
+        object_unref(OBJECT(mem->pieces[i]));
+    }
+    g_free(mem->pieces);
+    mem->pieces = NULL;
+    mem->npieces = 0;
+    object_unref(memory_region_owner(mem->region));
+    mem->region = NULL;
+}
 
 static void ppc_cpu_map_add(PPCMemoryRegion *r)
 {
     int i;
     for (i = 0; i < MAX_MEMORY_REGIONS; i++) {
-        UAEMemoryRegion *owner;
-        MemoryRegion *mem;
         struct UAEregion *region = &added_regions[i];
+        /* FlatViews keep the regions they resolve to until RCU readers end. */
+        UAEMemoryRegion *owner;
+        UAEpiece *p = NULL;
+        const char *why = NULL;
+        int n = 0;
         if (region->region != NULL)
             continue;
         uae_log("QEMU: %02d %08x [+%8x]  =>  %p  \"%s\")\n",
                 i, r->start, r->size, r->memory, r->name);
-        /* FlatViews retain the owner until their RCU readers have finished. */
-        owner = (UAEMemoryRegion *)object_new(TYPE_UAE_MEMORY_REGION);
-        mem = &owner->mr;
-        if (r->memory) {
-            memory_region_init_ram_ptr(mem, OBJECT(owner), r->name, r->size,
-                                       r->memory);
-        } else {
-            memory_region_init_io(mem, OBJECT(owner), &indirect_ops,
-                                  (void *) (uintptr_t) r->start, r->name,
-                                  r->size);
-        }
-        memory_region_add_subregion(get_system_memory(), r->start, mem);
-        region->region = mem;
         region->addr = r->start;
         region->size = r->size;
+        region->host = r->memory;
+        region->npieces = 0;
+        region->pieces = NULL;
+        snprintf(region->name, sizeof(region->name), "%s", r->name ? r->name : "");
+        if (r->memory && r->size) {
+            n = uae_plan((uintptr_t)r->memory, r->size, region->name, true, &p);
+            why = uae_plan_unusable(r->start, p, n);
+            g_free(p);
+            p = NULL;
+            n = 0;
+            if (!why) {
+                n = uae_plan((uintptr_t)r->memory, r->size, region->name,
+                             false, &p);
+            }
+        }
+        owner = (UAEMemoryRegion *)object_new(TYPE_UAE_MEMORY_REGION);
+        if (why) {
+            uae_log("QEMU: region %02d %08x: %s, mapped as I/O on its host"
+                    " memory (slower)\n", i, r->start, why);
+            owner->host = r->memory;
+            owner->base = r->start;
+            owner->size = r->size;
+            memory_region_init_io(&owner->mr, OBJECT(owner), &uae_hostmem_ops,
+                                  owner, region->name, r->size);
+        } else if (n == 1) {
+            memory_region_init_alias(&owner->mr, OBJECT(owner), region->name,
+                                     &backings[p[0].backing].owner->mr, p[0].boff,
+                                     r->size);
+        } else if (n > 1) {
+            uae_log("QEMU: region %02d %08x spans %d backings\n", i, r->start, n);
+            memory_region_init(&owner->mr, OBJECT(owner), region->name, r->size);
+            region->pieces = g_new(UAEMemoryRegion *, n);
+            for (int k = 0; k < n; k++) {
+                UAEMemoryRegion *po = (UAEMemoryRegion *)object_new(TYPE_UAE_MEMORY_REGION);
+                memory_region_init_alias(&po->mr, OBJECT(po), region->name,
+                                         &backings[p[k].backing].owner->mr, p[k].boff,
+                                         p[k].size);
+                memory_region_add_subregion(&owner->mr, p[k].off, &po->mr);
+                region->pieces[k] = po;
+            }
+            region->npieces = n;
+        } else {
+            memory_region_init_io(&owner->mr, OBJECT(owner), &indirect_ops,
+                                  (void *) (uintptr_t) r->start, region->name,
+                                  r->size);
+        }
+        g_free(p);
+        memory_region_add_subregion(get_system_memory(), r->start, &owner->mr);
+        region->region = &owner->mr;
         return;
+    }
+    uae_log("QEMU: no free region slot for %08x [+%8x], not mapped\n",
+            r->start, r->size);
+}
+
+/* Create the backings that a usable plan for r needs, without mapping r. */
+static void uae_prepare_backings(PPCMemoryRegion *r)
+{
+    const char *name = r->name ? r->name : "";
+    UAEpiece *p = NULL;
+    int n = uae_plan((uintptr_t)r->memory, r->size, name, true, &p);
+    bool usable = !uae_plan_unusable(r->start, p, n);
+
+    g_free(p);
+    if (usable) {
+        uae_plan((uintptr_t)r->memory, r->size, name, false, &p);
+        g_free(p);
     }
 }
 
@@ -290,9 +761,7 @@ static void ppc_cpu_map_memory_single(PPCMemoryRegion *r)
                 uae_log("QEMU: region %02d %08x %08x deleted\n", i,
                         (uint32_t)mem->addr,
                         mem->size);
-                memory_region_del_subregion(get_system_memory(), mem->region);
-                object_unref(memory_region_owner(mem->region));
-                mem->region = NULL;
+                uae_region_delete(mem);
             }
         }
         return;
@@ -303,24 +772,19 @@ static void ppc_cpu_map_memory_single(PPCMemoryRegion *r)
         if (mem->region == NULL)
             continue;
         if (mem->addr == r->start && mem->size == r->size) {
-            bool is_ram = memory_region_is_ram(mem->region);
-            if (r->memory ? (is_ram && memory_region_get_ram_ptr(mem->region) ==
-                             r->memory)
-                          : !is_ram) {
-                /* Same backing: keep the region and its RAMBlock. */
+            if (mem->host == r->memory) {
+                /* Same host memory: keep the region. */
                 return;
             }
-            /*
-             * Never re-initialise a live MemoryRegion in place: that leaks its
-             * RAMBlock, which keeps aliasing the same host memory. TCG then
-             * keys translated code by one RAMBlock while guest stores dirty
-             * the other, so self-modifying code (e.g. a program loaded over
-             * old code after a warm reboot) keeps running stale translations.
-             */
             uae_log("QEMU: region %02d replaced\n", i);
-            memory_region_del_subregion(get_system_memory(), mem->region);
-            object_unref(memory_region_owner(mem->region));
-            mem->region = NULL;
+            /*
+             * Never re-initialise a live MemoryRegion in place. While each
+             * host-backed region had a RAMBlock of its own, that leaked the
+             * RAMBlock, and self-modifying code (e.g. a program loaded over
+             * old code after a warm reboot) could keep running stale
+             * translations.
+             */
+            uae_region_delete(mem);
             break;
         }
     }
@@ -330,6 +794,7 @@ static void ppc_cpu_map_memory_single(PPCMemoryRegion *r)
 static void ppc_cpu_map_memory_multi(PPCMemoryRegion *regions, int count)
 {
     int i;
+    bool done[MAX_MEMORY_REGIONS] = { false };
 
     uae_log("QEMU: Map memory regions:\n");
     if (count >= MAX_MEMORY_REGIONS) {
@@ -342,23 +807,42 @@ static void ppc_cpu_map_memory_multi(PPCMemoryRegion *regions, int count)
         struct UAEregion *mem = &added_regions[i];
         if (mem->region == NULL)
             continue;
-        memory_region_del_subregion(get_system_memory(), mem->region);
-        object_unref(memory_region_owner(mem->region));
-        mem->region = NULL;
+        uae_region_delete(mem);
     }
 
-    /* Create new memory subregions */
-    for (i = 0; i < count; i++)
+    /* Prepare the backings of usable plans, largest host range first, so
+     * that a contained range can alias its container's backing in one piece;
+     * then map the regions in the caller's order, as before, creating any
+     * further backing a region still needs. */
+    for (;;) {
+        int pick = -1;
+        for (i = 0; i < count; i++) {
+            if (!done[i] && regions[i].memory && regions[i].size &&
+                (pick < 0 || regions[i].size > regions[pick].size)) {
+                pick = i;
+            }
+        }
+        if (pick < 0) {
+            break;
+        }
+        done[pick] = true;
+        uae_prepare_backings(&regions[pick]);
+    }
+    for (i = 0; i < count; i++) {
         ppc_cpu_map_add(&regions[i]);
+    }
 }
 
 void PPCAPI ppc_cpu_map_memory(PPCMemoryRegion *regions, int count)
 {
     qemu_uae_lock_if_needed();
+    /* Batch the whole remap in one memory transaction. */
+    memory_region_transaction_begin();
     if (count >= 0)
         ppc_cpu_map_memory_multi(regions, count);
     else
         ppc_cpu_map_memory_single(regions);
+    memory_region_transaction_commit();
     qemu_uae_unlock_if_needed();
 }
 
