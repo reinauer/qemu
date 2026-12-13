@@ -544,7 +544,6 @@ void qemu_cond_wait_bql(QemuCond *cond)
  */
 
 static QemuCond qemu_uae_proceeded_cond;
-static bool uae_requesting_mutex;
 static bool uae_trylock_status;
 static bool qemu_uae_cond_initialized;
 
@@ -572,7 +571,6 @@ int qemu_uae_mutex_trylock(void)
     CPUState *first_cpu_local = first_cpu;
 
     qemu_uae_ensure_cond_init();
-    uae_requesting_mutex = true;
     int result = qemu_mutex_trylock(&bql);
     if (result) {
         /* Lock was not acquired */
@@ -584,7 +582,6 @@ int qemu_uae_mutex_trylock(void)
         /* Lock acquired */
         set_bql_locked(true);
         uae_trylock_status = false;
-        uae_requesting_mutex = false;
         qemu_cond_broadcast(&qemu_uae_proceeded_cond);
     }
     return result;
@@ -592,7 +589,6 @@ int qemu_uae_mutex_trylock(void)
 
 void qemu_uae_mutex_trylock_cancel(void)
 {
-    uae_requesting_mutex = false;
     uae_trylock_status = false;
 }
 #endif /* QEMU_UAE */
