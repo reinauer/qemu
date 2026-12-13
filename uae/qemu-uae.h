@@ -20,7 +20,8 @@ void main_loop(void);
 
 /* qemu-uae-cpu.c */
 
-bool qemu_uae_main_loop_should_exit(void);
+#include "uae/ppc.h"
+bool PPCAPI qemu_uae_main_loop_should_exit(void);
 
 /* qemu-uae-main.c */
 

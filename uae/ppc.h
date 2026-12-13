@@ -103,29 +103,29 @@ typedef struct PPCMemoryRegion {
     uint32_t alias;
 } PPCMemoryRegion;
 
-void PPCCALL ppc_cpu_version(int *major, int *minor, int *revision);
-bool PPCCALL ppc_cpu_init(const char *model, uint32_t hid1);
+PPCAPI void PPCCALL ppc_cpu_version(int *major, int *minor, int *revision);
+PPCAPI bool PPCCALL ppc_cpu_init(const char *model, uint32_t hid1);
 bool PPCCALL ppc_cpu_init_pvr(uint32_t pvr);
 void PPCCALL ppc_cpu_close(void);
 void PPCCALL ppc_cpu_stop(void);
 void PPCCALL ppc_cpu_atomic_raise_ext_exception(void);
 void PPCCALL ppc_cpu_atomic_cancel_ext_exception(void);
-void PPCCALL ppc_cpu_map_memory(PPCMemoryRegion *regions, int count);
+PPCAPI void PPCCALL ppc_cpu_map_memory(PPCMemoryRegion *regions, int count);
 void PPCCALL ppc_cpu_set_pc(int cpu, uint32_t value);
-void PPCCALL ppc_cpu_run_continuous(void);
+PPCAPI void PPCCALL ppc_cpu_run_continuous(void);
 void PPCCALL ppc_cpu_run_single(int count);
 uint64_t PPCCALL ppc_cpu_get_dec(void);
 void PPCCALL ppc_cpu_do_dec(int value);
 void PPCCALL ppc_cpu_pause(int pause);
-void PPCCALL ppc_cpu_reset(void);
-void PPCCALL ppc_cpu_flush_jit(void);
+PPCAPI void PPCCALL ppc_cpu_reset(void);
+PPCAPI void PPCCALL ppc_cpu_flush_jit(void);
 
 #define PPC_CPU_STATE_RUNNING 1
 #define PPC_CPU_STATE_PAUSED 2
 
 //int PPCCALL ppc_cpu_get_state();
-bool PPCCALL ppc_cpu_check_state(int state);
-void PPCCALL ppc_cpu_set_state(int state);
+PPCAPI bool PPCCALL ppc_cpu_check_state(int state);
+PPCAPI void PPCCALL ppc_cpu_set_state(int state);
 
 /* Other PPC defines */
 

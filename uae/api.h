@@ -90,7 +90,7 @@
 #else
 
 #define UAE_DECLARE_IMPORT_FUNCTION(return_type, function_name, ...) \
-	return_type UAECALL function_name(__VA_ARGS__);
+	UAE_EXPORT return_type UAECALL function_name(__VA_ARGS__);
 
 #define UAE_DECLARE_EXPORT_FUNCTION(return_type, function_name, ...) \
 	typedef return_type (UAECALL * function_name ## _function)(__VA_ARGS__); \

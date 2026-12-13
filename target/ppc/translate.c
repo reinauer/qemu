@@ -5106,7 +5106,6 @@ int ppc_fixup_cpu(PowerPCCPU *cpu)
 static bool decode_legacy(PowerPCCPU *cpu, DisasContext *ctx, uint32_t insn)
 {
     opc_handler_t **table, *handler;
-    uint32_t inval;
 
     LOG_DISAS("translate opcode %08x (%02x %02x %02x %02x) (%s)\n",
               insn, opc1(insn), opc2(insn), opc3(insn), opc4(insn),
@@ -5137,19 +5136,19 @@ static bool decode_legacy(PowerPCCPU *cpu, DisasContext *ctx, uint32_t insn)
         return false;
     }
 
-    if (unlikely(handler->type & (PPC_SPE | PPC_SPE_SINGLE | PPC_SPE_DOUBLE)
-                 && Rc(insn))) {
-        inval = handler->inval2;
-    } else {
-        inval = handler->inval1;
-    }
-
 #ifdef QEMU_UAE
     /*
      * Toni Wilen confirmed that real CSPPC PPC CPU ignores invalid bits.
      * Skip this check for UAE compatibility.
      */
 #else
+    uint32_t inval;
+    if (unlikely(handler->type & (PPC_SPE | PPC_SPE_SINGLE | PPC_SPE_DOUBLE)
+                 && Rc(insn))) {
+        inval = handler->inval2;
+    } else {
+        inval = handler->inval1;
+    }
     if (unlikely((insn & inval) != 0)) {
         qemu_log_mask(LOG_GUEST_ERROR, "invalid bits: %08x for opcode: "
                       "%02x - %02x - %02x - %02x (%08x) "
