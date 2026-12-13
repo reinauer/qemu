@@ -393,8 +393,18 @@ static void powerpc_set_excp_state(PowerPCCPU *cpu, target_ulong vector,
      */
     check_tlb_flush(env, false);
 
-    /* Reset the reservation */
-    env->reserve_addr = -1;
+    /*
+     * Reset the reservation. 603/604/G2 (POWERPC_EXCP_6xx) hardware keeps it
+     * across an interrupt: the architecture says interrupts are not
+     * guaranteed to clear reservations and system software clears them with
+     * a dummy stwcx. at context switch. Guests that emulate a privileged
+     * instruction between lwarx and stwcx. (iFUSION running the Mac OS
+     * NanoKernel in user mode traps mfsprg inside its spinlock) livelock if
+     * the trap drops the reservation.
+     */
+    if (env->excp_model != POWERPC_EXCP_6xx) {
+        env->reserve_addr = -1;
+    }
 }
 
 static void powerpc_mcheck_checkstop(CPUPPCState *env)

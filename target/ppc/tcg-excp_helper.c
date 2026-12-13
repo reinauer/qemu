@@ -557,8 +557,10 @@ static void do_rfi(CPUPPCState *env, target_ulong nip, target_ulong msr)
      * interrupts and looks up the next TB with the new MSR anyway; the
      * request only cost the BQL twice per rfi.
      */
-    /* Reset the reservation */
-    env->reserve_addr = -1;
+    /* Reset the reservation (kept on 6xx, see powerpc_set_excp_state()) */
+    if (env->excp_model != POWERPC_EXCP_6xx) {
+        env->reserve_addr = -1;
+    }
 
     /* Context synchronizing: check if TCG TLB needs flush */
     check_tlb_flush(env, false);
