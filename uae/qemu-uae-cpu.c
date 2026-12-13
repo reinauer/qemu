@@ -978,6 +978,14 @@ void PPCAPI ppc_cpu_set_state(int set_state)
         uae_log("QEMU: Paused!\n");
         qemu_uae_log_cpu_state();
     } else if (set_state == PPC_CPU_STATE_RUNNING) {
+        /*
+         * qemu_uae_start() launches the main thread, which sets
+         * RUN_STATE_RUNNING under the BQL without resuming the vCPU.
+         * In WinUAE's start, map, reset, set_state sequence, an early
+         * resume_all_vcpus() could return without starting the PPC.
+         * The main thread does not retry it. Wait here before resuming.
+         */
+        qemu_uae_wait_until_started();
         resume_all_vcpus();
         state.cpu_state = PPC_CPU_STATE_RUNNING;
         uae_log("QEMU: Resumed!\n");
