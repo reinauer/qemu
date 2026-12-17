@@ -568,7 +568,18 @@ static void do_rfi(CPUPPCState *env, target_ulong nip, target_ulong msr)
 
 void HELPER(RFI)(CPUPPCState *env)
 {
-    do_rfi(env, env->spr[SPR_SRR0], env->spr[SPR_SRR1] & 0xfffffffful);
+    target_ulong msr = env->spr[SPR_SRR1] & 0xfffffffful;
+
+    /*
+     * 6xx: rfi does not restore MSR[ILE] from SRR1 (Programming Environments
+     * Manual, rfi). On the 603, SRR1 bit 15 is the S/L flag of a software
+     * TLB miss, and the miss handlers return with rfi.
+     */
+    if (env->excp_model == POWERPC_EXCP_6xx) {
+        msr = (msr & ~((target_ulong)1 << MSR_ILE)) |
+              (env->msr & ((target_ulong)1 << MSR_ILE));
+    }
+    do_rfi(env, env->spr[SPR_SRR0], msr);
 }
 
 #ifdef TARGET_PPC64

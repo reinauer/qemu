@@ -558,8 +558,14 @@ static void powerpc_excp_6xx(PowerPCCPU *cpu, int excp)
     /* new srr1 value excluding must-be-zero bits */
     msr = env->msr & ~0x783f0000ULL;
 
-    /* new interrupt handler msr preserves ME unless explicitly overridden */
-    new_msr = env->msr & ((target_ulong)1 << MSR_ME);
+    /*
+     * new interrupt handler msr preserves ME unless explicitly overridden;
+     * on 603/604 an exception also leaves ILE and IP unchanged (604e user's
+     * manual Table 4-5); hard reset sets the MSR elsewhere
+     */
+    new_msr = env->msr & (((target_ulong)1 << MSR_ME) |
+                          ((target_ulong)1 << MSR_ILE) |
+                          ((target_ulong)1 << MSR_EP));
 
     /* HV emu assistance interrupt only exists on server arch 2.05 or later */
     if (excp == POWERPC_EXCP_HV_EMU) {
