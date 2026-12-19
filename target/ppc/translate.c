@@ -31,6 +31,7 @@
 
 #include "exec/translator.h"
 #include "exec/translation-block.h"
+#include "exec/tb-site.h"
 #include "exec/log.h"
 #include "qemu/atomic128.h"
 #include "spr_common.h"
@@ -2654,6 +2655,52 @@ static void gen_lookup_and_goto_ptr(DisasContext *ctx)
     }
 }
 
+/*
+ * An indirect jump (blr, bctr and their conditional forms) that
+ * remembers its last target (exec/tb-site.h): when the new target is the
+ * same address, its block is still valid and its page's TLB class has not
+ * been flushed since, the jump goes straight into that block; otherwise
+ * helper_lookup_tb_site looks it up and remembers it. AmigaOS 4 calls
+ * every library function through an interface table, millions of indirect
+ * jumps a second. The block's flags need no check: within a block they
+ * are the block's own (anything that changes them ends it).
+ */
+static void gen_lookup_site_and_goto_ptr(DisasContext *ctx)
+{
+    TBSite *site = NULL;
+
+    if (!ctx->singlestep_flags &&
+        !(tb_cflags(ctx->base.tb) & (CF_NO_GOTO_PTR | CF_USE_ICOUNT | CF_PCREL))) {
+        site = tb_site_new();
+    }
+    if (!site) {
+        gen_lookup_and_goto_ptr(ctx);
+        return;
+    }
+    site->from = ctx->cia;
+    TCGv_i64 pc = tcg_temp_new_i64();
+    tcg_gen_extu_tl_i64(pc, cpu_nip);
+    tcg_gen_lookup_site_and_goto_ptr(site, pc);
+}
+
+/*
+ * A direct branch to another page (a call to a library function,
+ * a block running on into the next page) cannot be chained in system mode,
+ * so it looked its target up every time. Its target never changes, so the
+ * indirect jumps' cache (above) fits it exactly: one site per branch.
+ * QEMU_PPC_TB_SITES_DIRECT=0 turns it off.
+ */
+static bool direct_sites_ok(void)
+{
+    static int on = -1;
+
+    if (on < 0) {
+        const char *e = getenv("QEMU_PPC_TB_SITES_DIRECT");
+        on = !(e && *e == '0');
+    }
+    return on;
+}
+
 /***                                Branch                                 ***/
 static void gen_goto_tb(DisasContext *ctx, unsigned tb_slot_idx,
                         target_ulong dest)
@@ -2668,7 +2715,11 @@ static void gen_goto_tb(DisasContext *ctx, unsigned tb_slot_idx,
         tcg_gen_exit_tb(ctx->base.tb, tb_slot_idx);
     } else {
         tcg_gen_movi_tl(cpu_nip, dest & ~3);
-        gen_lookup_and_goto_ptr(ctx);
+        if (direct_sites_ok()) {
+            gen_lookup_site_and_goto_ptr(ctx);
+        } else {
+            gen_lookup_and_goto_ptr(ctx);
+        }
     }
 }
 

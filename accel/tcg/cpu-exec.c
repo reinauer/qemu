@@ -42,6 +42,7 @@
 #include "exec/helper-proto-common.h"
 #include "tcg-accel-ops.h"
 #include "tb-jmp-cache.h"
+#include "exec/tb-site.h"
 #include "tb-hash.h"
 #include "tb-context.h"
 #include "tb-internal.h"
@@ -418,6 +419,195 @@ const void *HELPER(lookup_tb_ptr)(CPUArchState *env)
         log_cpu_exec(s.pc, cpu, tb);
     }
 
+    return tb->tc.ptr;
+}
+
+/* ---- Per-site caches for indirect jumps (exec/tb-site.h) ---- */
+
+#define TB_SITES_MAX (1 << 18)
+
+static TBSite *tb_sites;
+static size_t tb_sites_used;
+static int tb_sites_on = -1;
+
+TBSite *tb_site_new(void)
+{
+    if (tb_sites_on < 0) {
+        const char *e = getenv("QEMU_PPC_TB_SITES");
+        tb_sites_on = !(e && *e == '0');
+    }
+    if (!tb_sites_on) {
+        return NULL;
+    }
+    /* a site keeps the generation of the CPU that filled it: one CPU only */
+    if (first_cpu && CPU_NEXT(first_cpu)) {
+        return NULL;
+    }
+    if (!tb_sites) {
+        tb_sites = g_new0(TBSite, TB_SITES_MAX);
+    }
+    if (tb_sites_used == TB_SITES_MAX) {
+        return NULL;
+    }
+    TBSite *site = &tb_sites[tb_sites_used++];
+    /* an empty slot must never match: a jump to guest address 0 would
+       otherwise "hit" it and run a NULL block */
+    site->pc = TB_SITE_EMPTY;
+    site->tb = NULL;
+    site->pc2 = TB_SITE_EMPTY;
+    site->tb2 = NULL;
+    return site;
+}
+
+TBEntry tb_table[1 << TB_TABLE_BITS];
+
+int tb_table_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("QEMU_PPC_TB_TABLE");
+        on = !(e && *e == '0');
+        for (size_t i = 0; i < ARRAY_SIZE(tb_table); i++) {
+            tb_table[i].pc = TB_SITE_EMPTY;
+        }
+    }
+    return on;
+}
+
+void tb_site_reset(void)
+{
+    for (size_t i = 0; i < ARRAY_SIZE(tb_table); i++) {
+        tb_table[i].pc = TB_SITE_EMPTY;
+        tb_table[i].tb = NULL;
+    }
+    if (tb_sites) {
+        memset(tb_sites, 0, tb_sites_used * sizeof(TBSite));
+        for (size_t i = 0; i < tb_sites_used; i++) {
+            tb_sites[i].pc = TB_SITE_EMPTY;
+            tb_sites[i].pc2 = TB_SITE_EMPTY;
+        }
+    }
+    tb_sites_used = 0;
+}
+
+/* QEMU_PPC_TB_STATS=1: why sites miss, printed when QEMU exits */
+static struct {
+    int on;
+    uint64_t empty, other_pc, invalid, gen, same_after, total;
+} tbst = { -1 };
+
+static void tbst_dump(void)
+{
+    fprintf(stderr, "jump sites: %" PRIu64 " misses: empty %" PRIu64 ", other target %" PRIu64
+            ", block invalid %" PRIu64 ", TLB class flushed %" PRIu64 " (same block found again %" PRIu64 ")\n",
+            tbst.total, tbst.empty, tbst.other_pc, tbst.invalid, tbst.gen, tbst.same_after);
+}
+
+/* as lookup_tb_ptr, filling the site with what it finds */
+const void *HELPER(lookup_tb_site)(CPUArchState *env, void *ptr)
+{
+    CPUState *cpu = env_cpu(env);
+    TBSite *site = ptr;
+    TranslationBlock *tb;
+    TranslationBlock *old_tb = NULL;
+
+    cpu->neg.can_do_io = true;
+
+    TCGTBCPUState s = cpu->cc->tcg_ops->get_tb_cpu_state(cpu);
+    s.cflags = curr_cflags(cpu);
+
+    if (check_for_breakpoints(cpu, s.pc, &s.cflags)) {
+        cpu_loop_exit(cpu);
+    }
+
+    if (tbst.on < 0) {
+        const char *e = getenv("QEMU_PPC_TB_STATS");
+        tbst.on = e && *e == '1';
+        if (tbst.on) {
+            atexit(tbst_dump);
+        }
+    }
+    if (tbst.on) {
+        tbst.total++;
+        site->misses++;
+        static uint64_t trace_from = 1;
+        static int traced;
+        if (trace_from == 1) {
+            const char *e = getenv("QEMU_PPC_TB_TRACE_FROM");
+            trace_from = e ? strtoull(e, NULL, 16) : 0;
+        }
+        if (trace_from && site->from == trace_from && traced < 300) {
+            traced++;
+            fprintf(stderr, "jump site %08" PRIx64 " miss -> %08" PRIx64 " (had %08" PRIx64 ", %08" PRIx64 ")\n",
+                    site->from, (uint64_t)s.pc, site->pc, site->pc2);
+        }
+        /* every 4M misses: with run/tbdump.req present, the sites that
+           miss most go to run/tbdump.txt (guest address of the jump) */
+        if ((tbst.total & ((1 << 22) - 1)) == 0) {
+            const char *dir = getenv("QEMU_PPC_TB_STATS_DIR");
+            g_autofree char *req = g_strdup_printf("%s/tbdump.req", dir ? dir : ".");
+            if (access(req, F_OK) == 0) {
+                g_autofree char *out = g_strdup_printf("%s/tbdump.txt", dir ? dir : ".");
+                FILE *f = fopen(out, "w");
+                unlink(req);
+                for (int k = 0; f && k < 40; k++) {
+                    size_t best = 0;
+                    for (size_t i = 1; i < tb_sites_used; i++) {
+                        if (tb_sites[i].misses > tb_sites[best].misses) {
+                            best = i;
+                        }
+                    }
+                    if (!tb_sites_used || !tb_sites[best].misses) {
+                        break;
+                    }
+                    fprintf(f, "%08" PRIx64 " %" PRIu64 "\n", tb_sites[best].from, tb_sites[best].misses);
+                    tb_sites[best].misses = 0;
+                }
+                if (f) {
+                    fclose(f);
+                }
+            }
+        }
+        if (site->pc == TB_SITE_EMPTY) {
+            tbst.empty++;
+        } else if (site->pc != s.pc && site->pc2 != s.pc) {
+            tbst.other_pc++;
+        } else if (tb_cflags(site->pc == s.pc ? site->tb : site->tb2) & CF_INVALID) {
+            tbst.invalid++;
+        } else {
+            tbst.gen++;
+            old_tb = site->pc == s.pc ? site->tb : site->tb2;
+        }
+    }
+    tb = tb_lookup(cpu, s);
+    if (tb == NULL) {
+        return tcg_code_gen_epilogue;
+    }
+    if (old_tb && old_tb == tb) {
+        tbst.same_after++;
+    }
+    if (!(tb_cflags(tb) & (CF_INVALID | CF_PCREL))) {
+        CPUJumpCache *jc = cpu->tb_jmp_cache;
+        if (site->pc != s.pc) {
+            /* a new target: the last one becomes the second entry */
+            site->pc2 = site->pc;
+            site->tb2 = site->tb;
+            site->genp2 = site->genp;
+            site->gen2 = site->gen;
+        }
+        site->pc = s.pc;
+        site->tb = tb;
+        site->genp = &jc->class_gen[(s.pc >> TARGET_PAGE_BITS) & (TB_JMP_CLASSES - 1)];
+        site->gen = *site->genp;
+        TBEntry *te = &tb_table[(s.pc >> 2) & ((1 << TB_TABLE_BITS) - 1)];
+        te->pc = s.pc;
+        te->tb = tb;
+        te->genp = site->genp;
+        te->gen = site->gen;
+    }
+    if (qemu_loglevel_mask(CPU_LOG_TB_CPU | CPU_LOG_EXEC)) {
+        log_cpu_exec(s.pc, cpu, tb);
+    }
     return tb->tc.ptr;
 }
 
