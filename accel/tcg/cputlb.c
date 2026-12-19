@@ -528,6 +528,183 @@ static void tlb_flush_page_by_mmuidx_async_0(CPUState *cpu,
     }
 }
 
+/*
+ * Flush whole TLB congruence classes, like the
+ * tlbie of 32-bit PowerPC CPUs with a 64-set TLB (G3, G4): every page whose
+ * page number has its low 6 bits in @classes (bit n = class n) is flushed
+ * from every MMU index of @cpu, the victim TLB and the jump cache. Much
+ * cheaper than tlb_flush(), which an OS doing many tlbie (AmigaOS 4: about
+ * 20,000 a second during file I/O) otherwise pays for every time.
+ * The calling CPU only.
+ */
+#define TLB_CLASS_BITS 6
+
+/* QEMU_PPC_TLB_MIN_BITS: smallest table while class flushes are used
+   (default 10: 1024 entries, a 4 MB span; 16 entries per class) */
+static size_t tlb_class_min_entries(void)
+{
+    static size_t min;
+    if (!min) {
+        const char *e = getenv("QEMU_PPC_TLB_MIN_BITS");
+        int bits = e ? atoi(e) : 10;
+        bits = MAX(MIN(bits, CPU_TLB_DYN_MAX_BITS), CPU_TLB_DYN_MIN_BITS);
+        min = (size_t)1 << bits;
+    }
+    return min;
+}
+
+/* QEMU_PPC_TLB_MAX_BITS: largest table while class flushes are used
+   (default 12: 4096 entries, 64 per class to clear) */
+static size_t tlb_class_max_entries(void)
+{
+    static size_t max;
+    if (!max) {
+        const char *e = getenv("QEMU_PPC_TLB_MAX_BITS");
+        int bits = e ? atoi(e) : 12;
+        bits = MAX(MIN(bits, CPU_TLB_DYN_MAX_BITS), CPU_TLB_DYN_MIN_BITS);
+        max = MAX((size_t)1 << bits, tlb_class_min_entries());
+    }
+    return max;
+}
+
+/* a new table for @mmu_idx between the class minimum and maximum, larger
+   when it was used above 70% (empty: a full flush of that index) */
+static void tlb_class_grow_locked(CPUState *cpu, int mmu_idx, int64_t now)
+{
+    CPUTLBDesc *desc = &cpu->neg.tlb.d[mmu_idx];
+    CPUTLBDescFast *fast = cpu_tlb_fast(cpu, mmu_idx);
+    size_t old_size = tlb_n_entries(fast);
+    size_t new_size = MIN(MAX(old_size, tlb_class_min_entries()), tlb_class_max_entries());
+
+    if (desc->window_max_entries * 100 / new_size > 70) {
+        new_size = MIN(new_size << 1, tlb_class_max_entries());
+    }
+    if (new_size != old_size) {
+        CPUTLBEntry *t = g_try_new(CPUTLBEntry, new_size);
+        CPUTLBEntryFull *full = g_try_new(CPUTLBEntryFull, new_size);
+        if (t && full) {
+            g_free(fast->table);
+            g_free(desc->fulltlb);
+            fast->table = t;
+            desc->fulltlb = full;
+            fast->mask = (new_size - 1) << CPU_TLB_ENTRY_BITS;
+        } else {
+            g_free(t);
+            g_free(full);
+        }
+    }
+    tlb_window_reset(desc, now, 0);
+    tlb_mmu_flush_locked(desc, fast);
+}
+
+void tlb_flush_page_classes(CPUState *cpu, uint64_t classes)
+{
+    int64_t now = get_clock_realtime();
+    const unsigned nclass = 1u << TLB_CLASS_BITS;
+
+    assert_cpu_is_self_or_stopped(cpu);
+    if (!classes) {
+        return;
+    }
+    qemu_spin_lock(&cpu->neg.tlb.c.lock);
+    /* only the MMU indexes that hold entries (PPC has 22; a few are used) */
+    MMUIdxMap in_use = cpu->neg.tlb.c.dirty;
+    for (int midx = 0; midx < NB_MMU_MODES; midx++) {
+        if (!(in_use & (1 << midx))) {
+            continue;
+        }
+        CPUTLBDesc *d = &cpu->neg.tlb.d[midx];
+        CPUTLBDescFast *f = cpu_tlb_fast(cpu, midx);
+        size_t n = tlb_n_entries(f);
+
+        if (d->large_page_addr != (vaddr)-1 || n < nclass) {
+            /* large pages span classes; a small table mixes them */
+            tlb_flush_one_mmuidx_locked(cpu, midx, now);
+            continue;
+        }
+        /*
+         * QEMU sizes the table only on full flushes, which are now rare: the
+         * table would keep whatever size it last had. A small direct-mapped
+         * table makes two buffers whose distance is a multiple of its span
+         * evict each other on every access (a copy then runs through the
+         * victim TLB, many times slower). So the table is kept at least
+         * tlb_class_min_entries() large, and grows by QEMU's own rule (use
+         * rate above 70% in the window) through a full flush of this index.
+         */
+        if (unlikely(d->n_used_entries > n)) {
+            /* the count went below zero (QEMU's page flushes also take
+               victim entries off it): count again */
+            size_t used = 0;
+            for (size_t i = 0; i < n; i++) {
+                used += !tlb_entry_is_empty(&f->table[i]);
+            }
+            d->n_used_entries = used;
+            d->window_max_entries = MIN(d->window_max_entries, n);
+        }
+        if (d->n_used_entries > d->window_max_entries) {
+            d->window_max_entries = d->n_used_entries;
+        }
+        if (n < tlb_class_min_entries() || n > tlb_class_max_entries() ||
+            (d->window_max_entries * 100 / n > 70 && n < tlb_class_max_entries())) {
+            tlb_class_grow_locked(cpu, midx, now);
+            continue;
+        }
+        if (now > d->window_begin_ns + 100 * 1000 * 1000) {
+            tlb_window_reset(d, now, d->n_used_entries);
+        }
+        /* the table index is the low bits of the page number */
+        for (unsigned c = 0; c < nclass; c++) {
+            if (!((classes >> c) & 1)) {
+                continue;
+            }
+            for (size_t i = c; i < n; i += nclass) {
+                CPUTLBEntry *e = &f->table[i];
+                if (!tlb_entry_is_empty(e)) {
+                    memset(e, -1, sizeof(*e));
+                    tlb_n_used_entries_dec(cpu, midx);
+                }
+            }
+        }
+        for (int k = 0; k < CPU_VTLB_SIZE; k++) {
+            CPUTLBEntry *e = &d->vtable[k];
+            uint64_t a[3] = { e->addr_read, tlb_addr_write(e), e->addr_code };
+            bool hit = false;
+            for (int j = 0; j < 3; j++) {
+                if (a[j] != (uint64_t)-1 &&
+                    ((classes >> ((a[j] >> TARGET_PAGE_BITS) & (nclass - 1))) & 1)) {
+                    hit = true;
+                }
+            }
+            if (hit) {
+                /* victim entries are not in n_used_entries (moving an entry
+                   there already took it off) */
+                memset(e, -1, sizeof(*e));
+            }
+        }
+    }
+    qemu_spin_unlock(&cpu->neg.tlb.c.lock);
+
+    /*
+     * jump cache: entries of a flushed class, and of the class before it (a
+     * block can run on into the next page), go stale by a new generation
+     */
+    CPUJumpCache *jc = cpu->tb_jmp_cache;
+    if (jc) {
+        bool wrapped = false;
+        for (unsigned c = 0; c < nclass; c++) {
+            if ((classes >> c) & 1) {
+                wrapped |= ++jc->class_gen[c] == 0;
+                wrapped |= ++jc->class_gen[(c - 1) & (nclass - 1)] == 0;
+            }
+        }
+        if (unlikely(wrapped)) {
+            for (int i = 0; i < TB_JMP_CACHE_SIZE; i++) {
+                qatomic_set(&jc->array[i].tb, NULL);
+            }
+        }
+    }
+}
+
 /**
  * tlb_flush_page_by_mmuidx_async_1:
  * @cpu: cpu on which to flush
