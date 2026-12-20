@@ -1626,6 +1626,8 @@ S: Odd Fixes
 F: docs/system/ppc/powermac.rst
 F: hw/ppc/mac_newworld.c
 F: hw/pci-host/uninorth.c
+F: hw/i2c/keywest_i2c.c
+F: include/hw/i2c/keywest_i2c.h
 F: hw/misc/macio/
 F: hw/misc/mos6522*.c
 F: hw/nvram/mac_nvram.c

@@ -61,3 +61,9 @@ pca954x_read_data(uint8_t value) "PCA954X read data: 0x%02x"
 
 imx_i2c_read(const char *id, const char *reg, uint64_t ofs, uint64_t value) "%s:[%s (0x%" PRIx64 ")] -> 0x%02" PRIx64
 imx_i2c_write(const char *id, const char *reg, uint64_t ofs, uint64_t value) "%s:[%s (0x%" PRIx64 ")] <- 0x%02" PRIx64
+
+# keywest_i2c.c
+keywest_i2c_read(uint64_t addr, uint8_t val) "addr 0x%02" PRIx64 " val 0x%02x"
+keywest_i2c_write(uint64_t addr, uint8_t val) "addr 0x%02" PRIx64 " val 0x%02x"
+keywest_i2c_addr(const char *id, unsigned port, uint8_t addr, bool recv, int nak) "%s port %u addr 0x%02x recv %d nak %d"
+keywest_i2c_data(unsigned port, uint8_t val, bool recv) "port %u data 0x%02x recv %d"
