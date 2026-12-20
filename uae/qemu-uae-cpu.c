@@ -144,6 +144,8 @@ static bool qemu_uae_machine_init(const char *model)
         uae_log("QEMU: Failed to realize CPU: %s\n", error_get_pretty(err));
         error_free(err);
         object_unref(cpuobj);
+        state.cpu = NULL;
+        state.env = NULL;
         return false;
     }
 
@@ -158,7 +160,6 @@ static bool initialize(const char *model)
     if (initialized) {
         return false;
     }
-    initialized = true;
 
     qemu_uae_mutex_lock();
 
@@ -177,14 +178,87 @@ static bool initialize(const char *model)
     /* Log CPU model identifier */
     uae_log("QEMU: CPU PVR 0x%08x\n", state.env->spr[SPR_PVR]);
 
+    initialized = true;
     qemu_uae_mutex_unlock();
     return true;
 }
 
-bool PPCAPI ppc_cpu_init(const char* model, uint32_t hid1)
+typedef void (*uae_ppc_option_cb)(const char *opt, size_t len, void *opaque);
+
+static bool parse_model_string(const char *model_opts, char *model_out,
+                               size_t model_out_size,
+                               uae_ppc_option_cb on_option, void *opaque)
 {
+    const char *p;
+    size_t len;
+
+    if (!model_opts || !model_opts[0]) {
+        uae_log("QEMU: Empty PPC CPU model string\n");
+        return false;
+    }
+
+    /*
+     * Accept "<model>" or "<model>;opt1;opt2" (also '+' as separator for
+     * compatibility with "<model>+opt"). Leading/trailing spaces around
+     * tokens are trimmed; unknown options are logged and skipped so future
+     * configs remain compatible with older plugins.
+     */
+    p = model_opts;
+    while (*p == ' ' || *p == '\t') {
+        p++;
+    }
+    len = strcspn(p, ";+");
+    const char *sep = p + len;
+    while (len > 0 && (p[len - 1] == ' ' || p[len - 1] == '\t')) {
+        len--;
+    }
+    if (len == 0) {
+        uae_log("QEMU: Empty PPC CPU model in '%s'\n", model_opts);
+        return false;
+    }
+    if (len >= model_out_size) {
+        uae_log("QEMU: PPC model name too long: %s\n", model_opts);
+        return false;
+    }
+    memcpy(model_out, p, len);
+    model_out[len] = '\0';
+
+    while (*sep) {
+        const char *opt = sep + 1;
+        while (*opt == ' ' || *opt == '\t') {
+            opt++;
+        }
+        size_t opt_len = strcspn(opt, ";+");
+        sep = opt + opt_len;
+        while (opt_len > 0 &&
+               (opt[opt_len - 1] == ' ' || opt[opt_len - 1] == '\t')) {
+            opt_len--;
+        }
+        if (opt_len > 0 && on_option) {
+            on_option(opt, opt_len, opaque);
+        }
+    }
+    return true;
+}
+
+static void log_unknown_ppc_option(const char *opt, size_t len, void *opaque)
+{
+    (void)opaque;
+    uae_log("QEMU: ignoring unknown PPC model option '%.*s'\n",
+            (int)len, opt);
+}
+
+bool PPCAPI ppc_cpu_init(const char* model_opts, uint32_t hid1)
+{
+    char model[64];
+
     /* In case qemu_uae_init hasn't been called by the user yet */
     qemu_uae_init();
+
+    if (!parse_model_string(model_opts, model, sizeof(model),
+                            log_unknown_ppc_option, NULL)) {
+        return false;
+    }
 
     const char *qemu_model = model;
     if (strcasecmp(model, "603ev") == 0) {
@@ -204,6 +278,9 @@ bool PPCAPI qemu_uae_ppc_init(const char* model, uint32_t hid1)
 
 bool PPCAPI qemu_uae_ppc_in_cpu_thread(void)
 {
+    if (!state.cpu) {
+        return false;
+    }
     return qemu_cpu_is_self(CPU(state.cpu));
 }
 
@@ -848,6 +925,9 @@ void PPCAPI ppc_cpu_map_memory(PPCMemoryRegion *regions, int count)
 
 void PPCAPI qemu_uae_ppc_external_interrupt(bool enable)
 {
+    if (!state.cpu) {
+        return;
+    }
     ppc_set_irq(state.cpu, PPC_INTERRUPT_EXT, enable ? 1 : 0);
 }
 
@@ -884,6 +964,10 @@ void PPCAPI ppc_cpu_run_continuous(void)
 
 void PPCAPI ppc_cpu_reset(void)
 {
+    if (!state.cpu) {
+        uae_log("QEMU: Reset CPU ignored (CPU not initialized)\n");
+        return;
+    }
     uae_log("QEMU: Reset CPU\n");
     cpu_reset(CPU(state.cpu));
     state.env->spr[SPR_HID1] = state.hid1;
@@ -910,6 +994,9 @@ void PPCAPI ppc_cpu_flush_jit(void)
 static void qemu_uae_log_cpu_state(void)
 {
     int flags = 0;
+    if (!state.cpu) {
+        return;
+    }
     uae_log("QEMU: PPC CPU dump:\n");
     cpu_dump_state(CPU(state.cpu), stderr, flags);
 }
@@ -963,6 +1050,10 @@ static void qemu_uae_pause_all_vcpus(void)
 
 void PPCAPI ppc_cpu_set_state(int set_state)
 {
+    if (!state.cpu) {
+        uae_log("QEMU: Set state %d ignored (CPU not initialized)\n", set_state);
+        return;
+    }
     uae_log("QEMU: Set state %d\n", set_state);
     qemu_uae_lock_if_needed();
     uae_log("QEMU: Set state %d (lock acquired)\n", set_state);
