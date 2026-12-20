@@ -56,9 +56,12 @@
 #include "hw/nvram/mac_nvram.h"
 #include "hw/core/boards.h"
 #include "hw/pci-host/uninorth.h"
+#include "hw/i2c/smbus_eeprom.h"
+#include "hw/block/flash.h"
 #include "hw/input/adb.h"
 #include "hw/ppc/mac_dbdma.h"
 #include "hw/pci/pci.h"
+#include "hw/pci/pci_host.h"
 #include "net/net.h"
 #include "system/system.h"
 #include "hw/nvram/fw_cfg.h"
@@ -107,6 +110,13 @@ struct Core99MachineState {
     MachineState parent;
 
     Core99ViaConfig via_config;
+
+    /*
+     * The firmware is a raw image of a real Apple Boot ROM rather than
+     * OpenBIOS: set up the machine as the ROM finds it after a reset.
+     */
+    bool apple_rom;
+    PCIDevice *macio;
 };
 
 static void fw_cfg_boot_set(void *opaque, const char *boot_device,
@@ -127,6 +137,34 @@ static void ppc_core99_reset(void *opaque)
     cpu_reset(CPU(cpu));
     /* 970 CPUs want to get their initial IP as part of their boot protocol */
     cpu->env.nip = PROM_BASE + 0x100;
+}
+
+static void core99_machine_reset(MachineState *machine, ResetType type)
+{
+    Core99MachineState *cms = CORE99_MACHINE(machine);
+    PCIDevice *d = cms->macio;
+
+    qemu_devices_reset(type);
+    if (!cms->apple_rom || !d) {
+        return;
+    }
+
+    /*
+     * The I/O controller answers at 0x80000000 from reset, before any
+     * PCI set-up: the Boot ROM reaches the PMU, the GPIOs and the
+     * interrupt controller there first.
+     */
+    pci_host_config_write_common(d, PCI_BASE_ADDRESS_0, pci_config_size(d),
+                                 0x80000000, 4);
+    pci_host_config_write_common(d, PCI_COMMAND, pci_config_size(d),
+                                 PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER, 2);
+
+    /*
+     * External interrupt GPIO 9 reads high while its switch is released.
+     * The ROM samples it right after reset and, finding it low, waits
+     * for it and then takes another boot path.
+     */
+    macio_set_gpio(&NEWWORLD_MACIO(d)->gpio, 9, true);
 }
 
 /* PowerPC Mac99 hardware initialisation */
@@ -174,11 +212,7 @@ static void ppc_core99_init(MachineState *machine)
     }
     memory_region_add_subregion(get_system_memory(), 0, machine->ram);
 
-    /* allocate and load firmware ROM */
-    memory_region_init_rom(bios, NULL, "ppc_core99.bios", PROM_SIZE,
-                           &error_fatal);
-    memory_region_add_subregion(get_system_memory(), PROM_BASE, bios);
-
+    /* load firmware ROM */
     filename = qemu_find_file(QEMU_FILE_TYPE_BIOS, bios_name);
     if (filename) {
         /* Load OpenBIOS (ELF) */
@@ -190,12 +224,45 @@ static void ppc_core99_init(MachineState *machine)
             /* or load binary ROM image */
             bios_size = load_image_targphys(filename, PROM_BASE, PROM_SIZE,
                                             &error_fatal);
+            /* A whole 1 MiB image is a dump of an Apple Boot ROM */
+            core99_machine->apple_rom = (bios_size == PROM_SIZE);
         }
         g_free(filename);
     }
     if (bios_size < 0 || bios_size > PROM_SIZE) {
         error_report("could not load PowerPC bios '%s'", bios_name);
         exit(1);
+    }
+
+    if (core99_machine->apple_rom) {
+        /*
+         * The Boot ROM is an 8-bit AMD-style flash, an Am29LV008B with
+         * bottom boot sectors: 16 KiB, two 8 KiB ones that hold the
+         * NVRAM, 32 KiB, then 15 of 64 KiB.  Open Firmware reads its ID
+         * to know how to write the NVRAM.
+         */
+        dev = qdev_new(TYPE_PFLASH_CFI02);
+        qdev_prop_set_uint32(dev, "num-blocks0", 1);
+        qdev_prop_set_uint32(dev, "sector-length0", 16 * KiB);
+        qdev_prop_set_uint32(dev, "num-blocks1", 2);
+        qdev_prop_set_uint32(dev, "sector-length1", 8 * KiB);
+        qdev_prop_set_uint32(dev, "num-blocks2", 1);
+        qdev_prop_set_uint32(dev, "sector-length2", 32 * KiB);
+        qdev_prop_set_uint32(dev, "num-blocks3", 15);
+        qdev_prop_set_uint32(dev, "sector-length3", 64 * KiB);
+        qdev_prop_set_uint8(dev, "width", 1);
+        qdev_prop_set_uint8(dev, "big-endian", 1);
+        qdev_prop_set_uint16(dev, "id0", 0x01);
+        qdev_prop_set_uint16(dev, "id1", 0x37);
+        qdev_prop_set_uint16(dev, "unlock-addr0", 0x555);
+        qdev_prop_set_uint16(dev, "unlock-addr1", 0x2aa);
+        qdev_prop_set_string(dev, "name", "ppc_core99.bios");
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+        sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, PROM_BASE);
+    } else {
+        memory_region_init_rom(bios, NULL, "ppc_core99.bios", PROM_SIZE,
+                               &error_fatal);
+        memory_region_add_subregion(get_system_memory(), PROM_BASE, bios);
     }
 
     if (machine->kernel_filename) {
@@ -286,10 +353,29 @@ static void ppc_core99_init(MachineState *machine)
     }
 
     /* UniN init */
-    s = SYS_BUS_DEVICE(qdev_new(TYPE_UNI_NORTH));
+    dev = qdev_new(TYPE_UNI_NORTH);
+    if (core99_machine->apple_rom) {
+        /* The Mac mini's Boot ROM looks for Intrepid's memory controller */
+        qdev_prop_set_uint32(dev, "version", UNINORTH_VERSION_INTREPID);
+        qdev_prop_set_bit(dev, "intrepid", true);
+    }
+    s = SYS_BUS_DEVICE(dev);
     sysbus_realize_and_unref(s, &error_fatal);
     memory_region_add_subregion(get_system_memory(), 0xf8000000,
                                 sysbus_mmio_get_region(s, 0));
+    if (core99_machine->apple_rom) {
+        /*
+         * The ROM sizes the RAM from the SPD EEPROM of the DIMM in the
+         * first slot, on port 0 of the host bridge's I2C controller.
+         */
+        if (!is_power_of_2(machine->ram_size) || machine->ram_size < 32 * MiB) {
+            error_report("with an Apple Boot ROM the RAM size must be a power "
+                         "of 2 of at least 32 MiB");
+            exit(1);
+        }
+        smbus_eeprom_init_one(keywest_i2c_bus(&UNI_NORTH(dev)->i2c, 0), 0x50,
+                              spd_data_generate(DDR, machine->ram_size));
+    }
 
     if (PPC_INPUT(env) == PPC_FLAGS_INPUT_970) {
         machine_arch = ARCH_MAC99_U3;
@@ -315,6 +401,8 @@ static void ppc_core99_init(MachineState *machine)
         sysbus_realize_and_unref(s, &error_fatal);
         sysbus_mmio_map(s, 0, 0xf0800000);
         sysbus_mmio_map(s, 1, 0xf0c00000);
+        sysbus_mmio_map(s, 2, 0xf1000000);
+        sysbus_mmio_map(s, 3, 0x90000000);
 
         /* Uninorth internal bus */
         uninorth_internal_dev = qdev_new(
@@ -323,6 +411,7 @@ static void ppc_core99_init(MachineState *machine)
         sysbus_realize_and_unref(s, &error_fatal);
         sysbus_mmio_map(s, 0, 0xf4800000);
         sysbus_mmio_map(s, 1, 0xf4c00000);
+        sysbus_mmio_map(s, 2, 0xf5000000);
 
         /* Uninorth main bus - this must be last to make it the default */
         uninorth_pci_dev = qdev_new(TYPE_UNI_NORTH_PCI_HOST_BRIDGE);
@@ -348,17 +437,25 @@ static void ppc_core99_init(MachineState *machine)
     pci_bus = PCI_HOST_BRIDGE(uninorth_pci_dev)->bus;
 
     /* MacIO */
-    macio = OBJECT(pci_new(-1, TYPE_NEWWORLD_MACIO));
+    /* The Mac mini's Boot ROM looks for Intrepid at device 0x17 */
+    macio = OBJECT(pci_new(core99_machine->apple_rom ? PCI_DEVFN(0x17, 0) : -1,
+                           TYPE_NEWWORLD_MACIO));
     dev = DEVICE(macio);
     qdev_prop_set_uint64(dev, "frequency", tbfreq);
     qdev_prop_set_bit(dev, "has-pmu", has_pmu);
     qdev_prop_set_bit(dev, "has-adb", has_adb);
+    qdev_prop_set_bit(dev, "has-i2c", core99_machine->apple_rom);
 
     dev = DEVICE(object_resolve_path_component(macio, "escc"));
     qdev_prop_set_chr(dev, "chrA", serial_hd(0));
     qdev_prop_set_chr(dev, "chrB", serial_hd(1));
 
     pci_realize_and_unref(PCI_DEVICE(macio), pci_bus, &error_fatal);
+    core99_machine->macio = PCI_DEVICE(macio);
+    if (core99_machine->apple_rom) {
+        pci_config_set_device_id(PCI_DEVICE(macio)->config,
+                                 PCI_DEVICE_ID_APPLE_INTREPID);
+    }
 
     pic_dev = DEVICE(object_resolve_path_component(macio, "pic"));
     for (i = 0; i < 4; i++) {
@@ -430,7 +527,24 @@ static void ppc_core99_init(MachineState *machine)
         }
     }
 
-    pci_vga_init(pci_bus);
+    if (core99_machine->apple_rom && uninorth_agp_dev) {
+        /*
+         * The Mac mini's Radeon 9200 sits in the AGP slot, device 0x10,
+         * the only place its Boot ROM looks for graphics.  The closest
+         * card QEMU has is the Radeon 7000.
+         */
+        if (vga_interface_type != VGA_NONE) {
+            PCIBus *agp_bus = PCI_HOST_BRIDGE(uninorth_agp_dev)->bus;
+            PCIDevice *vga = pci_new(PCI_DEVFN(0x10, 0), "ati-vga");
+
+            qdev_prop_set_string(DEVICE(vga), "model", "rv100");
+            qdev_prop_set_string(DEVICE(vga), "romfile", "");
+            pci_realize_and_unref(vga, agp_bus, &error_fatal);
+            vga_interface_created = true;
+        }
+    } else {
+        pci_vga_init(pci_bus);
+    }
 
     if (!graphic_width) {
         graphic_width = 800;
@@ -445,6 +559,17 @@ static void ppc_core99_init(MachineState *machine)
         graphic_depth = 15;
     }
 
+    if (core99_machine->apple_rom && uninorth_internal_dev) {
+        /*
+         * The Mac mini has its GMAC on the internal bus at device 0xf, and
+         * its loaders expect it there whether or not a network is set up.
+         */
+        PCIBus *internal_bus = PCI_HOST_BRIDGE(uninorth_internal_dev)->bus;
+        PCIDevice *nic = pci_new(PCI_DEVFN(0xf, 0), mc->default_nic);
+
+        qemu_configure_nic_device(DEVICE(nic), true, NULL);
+        pci_realize_and_unref(nic, internal_bus, &error_fatal);
+    }
     pci_init_nic_devices(pci_bus, mc->default_nic);
 
     /* The NewWorld NVRAM is not located in the MacIO device */
@@ -453,13 +578,19 @@ static void ppc_core99_init(MachineState *machine)
            move the NVRAM out of ROM again for KVM */
         nvram_addr = 0xFFE00000;
     }
-    dev = qdev_new(TYPE_MACIO_NVRAM);
-    qdev_prop_set_uint32(dev, "size", MACIO_NVRAM_SIZE);
-    qdev_prop_set_uint32(dev, "it_shift", 1);
-    sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
-    sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, nvram_addr);
-    nvr = MACIO_NVRAM(dev);
-    pmac_format_nvram_partition(nvr, MACIO_NVRAM_SIZE);
+    /*
+     * An Apple Boot ROM keeps its NVRAM in its own flash at 0xfff04000,
+     * where the NVRAM device would hide it.
+     */
+    if (!core99_machine->apple_rom) {
+        dev = qdev_new(TYPE_MACIO_NVRAM);
+        qdev_prop_set_uint32(dev, "size", MACIO_NVRAM_SIZE);
+        qdev_prop_set_uint32(dev, "it_shift", 1);
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+        sysbus_mmio_map(SYS_BUS_DEVICE(dev), 0, nvram_addr);
+        nvr = MACIO_NVRAM(dev);
+        pmac_format_nvram_partition(nvr, MACIO_NVRAM_SIZE);
+    }
     /* No PCI init: the BIOS will do it */
 
     dev = qdev_new(TYPE_FW_CFG_MEM);
@@ -572,6 +703,7 @@ static void core99_machine_class_init(ObjectClass *oc, const void *data)
 
     mc->desc = "Mac99 based PowerMac";
     mc->init = ppc_core99_init;
+    mc->reset = core99_machine_reset;
     mc->block_default_type = IF_IDE;
     /* SMP is not supported currently */
     mc->max_cpus = 1;

@@ -45,6 +45,7 @@ extern bool pci_available;
 #define PCI_DEVICE_ID_APPLE_UNI_N_I_PCI  0x001e
 #define PCI_DEVICE_ID_APPLE_UNI_N_PCI    0x001f
 #define PCI_DEVICE_ID_APPLE_UNI_N_KEYL   0x0022
+#define PCI_DEVICE_ID_APPLE_INTREPID     0x003e
 #define PCI_DEVICE_ID_APPLE_IPID_USB     0x003f
 
 /* Realtek (0x10ec) */

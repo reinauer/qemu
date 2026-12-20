@@ -147,6 +147,9 @@ config MAC_NEWWORLD
     select MAC_PMU
     select UNIN_PCI
     select FW_CFG_PPC
+    select PFLASH_CFI02
+    select ATI_VGA
+    select SMBUS_EEPROM
 
 config E500
     bool
