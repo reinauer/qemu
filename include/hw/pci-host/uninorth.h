@@ -26,10 +26,12 @@
 #define UNINORTH_H
 
 #include "hw/pci/pci_host.h"
+#include "hw/i2c/keywest_i2c.h"
 #include "qom/object.h"
 
 /* UniNorth version */
 #define UNINORTH_VERSION_10A    0x7
+#define UNINORTH_VERSION_INTREPID 0xd2
 
 #define TYPE_UNI_NORTH_PCI_HOST_BRIDGE "uni-north-pci-pcihost"
 #define TYPE_UNI_NORTH_AGP_HOST_BRIDGE "uni-north-agp-pcihost"
@@ -60,6 +62,10 @@ struct UNINState {
     SysBusDevice parent_obj;
 
     MemoryRegion mem;
+    uint32_t version;
+    bool intrepid;
+    uint32_t *regs;
+    KeywestI2CState i2c;
 };
 
 #define TYPE_UNI_NORTH "uni-north"

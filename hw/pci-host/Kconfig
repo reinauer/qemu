@@ -28,6 +28,7 @@ config UNIN_PCI
     select PCI
     select DEC_PCI
     select OPENPIC
+    select KEYWEST_I2C
 
 config PPCE500_PCI
     select PCI

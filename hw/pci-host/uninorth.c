@@ -493,23 +493,57 @@ static const TypeInfo pci_unin_internal_info = {
 };
 
 /* UniN device */
+/*
+ * With "intrepid" set, the chip's registers keep what is written to them,
+ * as an Apple Boot ROM expects when it sets the chip up, and its I2C
+ * controller answers at 0x1000.
+ */
+#define UNIN_REGS_SIZE          0x1000
+#define INTREPID_REGS_SIZE      0x40000
+#define INTREPID_I2C_OFFSET     0x1000
+
+static uint32_t unin_reg(UNINState *s, hwaddr addr)
+{
+    uint32_t value;
+
+    if (addr == 0) {
+        value = s->version;
+    } else if (s->regs) {
+        value = s->regs[addr >> 2];
+    } else {
+        value = 0;
+    }
+    return value;
+}
+
+/* bit position of a big-endian access of size bytes in its 32-bit word */
+static unsigned unin_shift(hwaddr addr, unsigned size)
+{
+    return (4 - size - (addr & 3)) * 8;
+}
+
 static void unin_write(void *opaque, hwaddr addr, uint64_t value,
                        unsigned size)
 {
+    UNINState *s = opaque;
+    unsigned shift = unin_shift(addr, size);
+    uint32_t mask = MAKE_64BIT_MASK(shift, size * 8);
+    hwaddr reg = addr & ~3;
+
     trace_unin_write(addr, value);
+    if (s->regs && reg) {
+        s->regs[reg >> 2] = (s->regs[reg >> 2] & ~mask) |
+                            ((value << shift) & mask);
+    }
 }
 
 static uint64_t unin_read(void *opaque, hwaddr addr, unsigned size)
 {
+    UNINState *s = opaque;
     uint32_t value;
 
-    switch (addr) {
-    case 0:
-        value = UNINORTH_VERSION_10A;
-        break;
-    default:
-        value = 0;
-    }
+    value = unin_reg(s, addr & ~3) >> unin_shift(addr, size);
+    value &= MAKE_64BIT_MASK(0, size * 8);
 
     trace_unin_read(addr, value);
 
@@ -520,22 +554,53 @@ static const MemoryRegionOps unin_ops = {
     .read = unin_read,
     .write = unin_write,
     .endianness = DEVICE_BIG_ENDIAN,
+    .valid = {
+        .min_access_size = 1,
+        .max_access_size = 4,
+        .unaligned = false,
+    },
 };
 
-static void unin_init(Object *obj)
+static void unin_realize(DeviceState *dev, Error **errp)
 {
-    UNINState *s = UNI_NORTH(obj);
-    SysBusDevice *sbd = SYS_BUS_DEVICE(obj);
+    UNINState *s = UNI_NORTH(dev);
+    uint64_t size = s->intrepid ? INTREPID_REGS_SIZE : UNIN_REGS_SIZE;
 
-    memory_region_init_io(&s->mem, obj, &unin_ops, s, "unin", 0x1000);
+    memory_region_init_io(&s->mem, OBJECT(dev), &unin_ops, s, "unin", size);
+    sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->mem);
 
-    sysbus_init_mmio(sbd, &s->mem);
+    if (s->intrepid) {
+        s->regs = g_new0(uint32_t, size / 4);
+        object_initialize_child(OBJECT(dev), "i2c", &s->i2c, TYPE_KEYWEST_I2C);
+        if (!sysbus_realize(SYS_BUS_DEVICE(&s->i2c), errp)) {
+            return;
+        }
+        memory_region_add_subregion(&s->mem, INTREPID_I2C_OFFSET,
+                            sysbus_mmio_get_region(SYS_BUS_DEVICE(&s->i2c), 0));
+    }
 }
+
+static void unin_reset(DeviceState *dev)
+{
+    UNINState *s = UNI_NORTH(dev);
+
+    if (s->regs) {
+        memset(s->regs, 0, INTREPID_REGS_SIZE);
+    }
+}
+
+static const Property unin_properties[] = {
+    DEFINE_PROP_UINT32("version", UNINState, version, UNINORTH_VERSION_10A),
+    DEFINE_PROP_BOOL("intrepid", UNINState, intrepid, false),
+};
 
 static void unin_class_init(ObjectClass *klass, const void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
 
+    dc->realize = unin_realize;
+    device_class_set_legacy_reset(dc, unin_reset);
+    device_class_set_props(dc, unin_properties);
     set_bit(DEVICE_CATEGORY_BRIDGE, dc->categories);
 }
 
@@ -543,7 +608,6 @@ static const TypeInfo unin_info = {
     .name          = TYPE_UNI_NORTH,
     .parent        = TYPE_SYS_BUS_DEVICE,
     .instance_size = sizeof(UNINState),
-    .instance_init = unin_init,
     .class_init    = unin_class_init,
 };
 
