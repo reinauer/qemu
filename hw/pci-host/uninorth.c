@@ -232,11 +232,27 @@ static void pci_unin_agp_init(Object *obj)
     /* Uninorth AGP bus */
     memory_region_init_io(&h->conf_mem, OBJECT(h), &pci_host_conf_le_ops,
                           obj, "unin-agp-conf-idx", 0x1000);
-    memory_region_init_io(&h->data_mem, OBJECT(h), &pci_host_data_le_ops,
-                          obj, "unin-agp-conf-data", 0x1000);
+    memory_region_init_io(&h->data_mem, OBJECT(h), &unin_data_ops, obj,
+                          "unin-agp-conf-data", 0x1000);
+
+    /*
+     * Devices are mapped in a 16 MiB window above the bridge's registers,
+     * and a graphics card's apertures in a larger one below them.
+     */
+    memory_region_init(&s->pci_mmio, OBJECT(s), "unin-agp-mmio",
+                       0x100000000ULL);
+    memory_region_init_io(&s->pci_io, OBJECT(s), &unassigned_io_ops, obj,
+                          "unin-agp-isa-mmio", 0x00800000);
+    memory_region_init_alias(&s->pci_hole, OBJECT(s), "unin-agp-hole",
+                             &s->pci_mmio, 0xf1000000ULL, 0x01000000ULL);
+    memory_region_init_alias(&s->pci_hole_high, OBJECT(s),
+                             "unin-agp-hole-high", &s->pci_mmio,
+                             0x90000000ULL, 0x20000000ULL);
 
     sysbus_init_mmio(sbd, &h->conf_mem);
     sysbus_init_mmio(sbd, &h->data_mem);
+    sysbus_init_mmio(sbd, &s->pci_hole);
+    sysbus_init_mmio(sbd, &s->pci_hole_high);
 
     qdev_init_gpio_out(DEVICE(obj), s->irqs, ARRAY_SIZE(s->irqs));
 }
@@ -265,11 +281,21 @@ static void pci_unin_internal_init(Object *obj)
     /* Uninorth internal bus */
     memory_region_init_io(&h->conf_mem, OBJECT(h), &pci_host_conf_le_ops,
                           obj, "unin-pci-conf-idx", 0x1000);
-    memory_region_init_io(&h->data_mem, OBJECT(h), &pci_host_data_le_ops,
-                          obj, "unin-pci-conf-data", 0x1000);
+    memory_region_init_io(&h->data_mem, OBJECT(h), &unin_data_ops, obj,
+                          "unin-pci-conf-data", 0x1000);
+
+    /* its devices are mapped in a 16 MiB window above the bridge's registers */
+    memory_region_init(&s->pci_mmio, OBJECT(s), "unin-internal-pci-mmio",
+                       0x100000000ULL);
+    memory_region_init_io(&s->pci_io, OBJECT(s), &unassigned_io_ops, obj,
+                          "unin-internal-pci-isa-mmio", 0x00800000);
+    memory_region_init_alias(&s->pci_hole, OBJECT(s),
+                             "unin-internal-pci-hole", &s->pci_mmio,
+                             0xf5000000ULL, 0x01000000ULL);
 
     sysbus_init_mmio(sbd, &h->conf_mem);
     sysbus_init_mmio(sbd, &h->data_mem);
+    sysbus_init_mmio(sbd, &s->pci_hole);
 
     qdev_init_gpio_out(DEVICE(obj), s->irqs, ARRAY_SIZE(s->irqs));
 }
