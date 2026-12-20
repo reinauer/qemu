@@ -1045,9 +1045,54 @@ static void ati_mm_write(void *opaque, hwaddr addr,
     }
 }
 
+/*
+ * A big-endian host can have the chip byte swap the register aperture in
+ * 32-bit words, so that registers read and write as native words.  A byte
+ * or halfword access then reaches the other end of its word.
+ */
+static hwaddr ati_mm_swap_addr(ATIVGAState *s, hwaddr addr, unsigned int size)
+{
+    if (!(s->regs.config_cntl & APER_REG_ENDIAN) || size >= 4) {
+        return addr;
+    }
+    return addr ^ (4 - size);
+}
+
+static uint64_t ati_mm_swap(ATIVGAState *s, uint64_t val, unsigned int size)
+{
+    if (!(s->regs.config_cntl & APER_REG_ENDIAN)) {
+        return val;
+    }
+    switch (size) {
+    case 2:
+        return bswap16(val);
+    case 4:
+        return bswap32(val);
+    default:
+        return val;
+    }
+}
+
+static uint64_t ati_mm_aper_read(void *opaque, hwaddr addr, unsigned int size)
+{
+    ATIVGAState *s = opaque;
+    hwaddr reg = ati_mm_swap_addr(s, addr, size);
+
+    return ati_mm_swap(s, ati_mm_read(opaque, reg, size), size);
+}
+
+static void ati_mm_aper_write(void *opaque, hwaddr addr, uint64_t data,
+                              unsigned int size)
+{
+    ATIVGAState *s = opaque;
+    hwaddr reg = ati_mm_swap_addr(s, addr, size);
+
+    ati_mm_write(opaque, reg, ati_mm_swap(s, data, size), size);
+}
+
 static const MemoryRegionOps ati_mm_ops = {
-    .read = ati_mm_read,
-    .write = ati_mm_write,
+    .read = ati_mm_aper_read,
+    .write = ati_mm_aper_write,
     .endianness = DEVICE_LITTLE_ENDIAN,
 };
 
