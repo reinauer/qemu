@@ -738,6 +738,31 @@ static const MemoryRegionOps pflash_cfi02_ops = {
     .endianness = DEVICE_NATIVE_ENDIAN,
 };
 
+/*
+ * A chip 8 bits wide answers a wider access byte by byte, so that a
+ * 16-bit read in autoselect mode returns the manufacturer and the device
+ * code together, as two bytes in the order the bus puts them.
+ */
+static const MemoryRegionOps pflash_cfi02_ops_x8_be = {
+    .read = pflash_read,
+    .write = pflash_write,
+    .valid.min_access_size = 1,
+    .valid.max_access_size = 4,
+    .impl.min_access_size = 1,
+    .impl.max_access_size = 1,
+    .endianness = DEVICE_BIG_ENDIAN,
+};
+
+static const MemoryRegionOps pflash_cfi02_ops_x8_le = {
+    .read = pflash_read,
+    .write = pflash_write,
+    .valid.min_access_size = 1,
+    .valid.max_access_size = 4,
+    .impl.min_access_size = 1,
+    .impl.max_access_size = 1,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+};
+
 static void pflash_cfi02_fill_cfi_table(PFlashCFI02 *pfl, int nb_regions)
 {
     /* Hardcoded CFI table (mostly from SG29 Spansion flash) */
@@ -838,6 +863,7 @@ static void pflash_cfi02_fill_cfi_table(PFlashCFI02 *pfl, int nb_regions)
 
 static void pflash_cfi02_realize(DeviceState *dev, Error **errp)
 {
+    const MemoryRegionOps *ops;
     ERRP_GUARD();
     PFlashCFI02 *pfl = PFLASH_CFI02(dev);
     int ret;
@@ -904,9 +930,13 @@ static void pflash_cfi02_realize(DeviceState *dev, Error **errp)
         return;
     }
 
-    memory_region_init_rom_device(&pfl->orig_mem, OBJECT(pfl),
-                                  &pflash_cfi02_ops, pfl, pfl->name,
-                                  pfl->chip_len, errp);
+    if (pfl->width == 1) {
+        ops = pfl->be ? &pflash_cfi02_ops_x8_be : &pflash_cfi02_ops_x8_le;
+    } else {
+        ops = &pflash_cfi02_ops;
+    }
+    memory_region_init_rom_device(&pfl->orig_mem, OBJECT(pfl), ops,
+                                  pfl, pfl->name, pfl->chip_len, errp);
     if (*errp) {
         return;
     }
