@@ -432,6 +432,107 @@ static void pmu_cmd_read_pmu_ram(PMUState *s,
 }
 
 /* description of commands */
+/*
+ * I2C through the PMU.  A request is a header (bus, mode, bus2, address,
+ * subaddress, combined address, count) and the bytes to write.  The PMU
+ * answers it at once with a status of OK; the outcome comes in the reply
+ * to the next request for bus PMU_I2C_BUS_STATUS: OK for a write,
+ * PMU_I2C_STATUS_DATAREAD followed by the bytes for a read, or another
+ * status if the device did not answer, which the guest takes as failure.
+ */
+#define PMU_I2C_STATUS_NAK      0xfc
+
+static void pmu_i2c_result(PMUState *s, uint8_t status)
+{
+    s->i2c_rsp[0] = status;
+    s->i2c_rsp_sz = 1;
+}
+
+static void pmu_i2c_transfer(PMUState *s, const uint8_t *hdr,
+                             const uint8_t *data, unsigned len)
+{
+    uint8_t bus = hdr[0], mode = hdr[1], addr = hdr[3], sub = hdr[4];
+    uint8_t comb = hdr[5], count = hdr[6];
+    bool sub_mode = mode == PMU_I2C_MODE_STDSUB ||
+                    mode == PMU_I2C_MODE_COMBINED;
+    uint8_t raddr = sub_mode ? comb : addr;
+    bool recv = raddr & 1;
+    I2CBus *b;
+    unsigned i;
+
+    if (bus >= PMU_I2C_BUSES || count > PMU_I2C_MAX_DATA) {
+        qemu_log_mask(LOG_GUEST_ERROR, "PMU: I2C bus %u, count %u\n",
+                      bus, count);
+        pmu_i2c_result(s, PMU_I2C_STATUS_NAK);
+        return;
+    }
+    b = s->i2c[bus];
+
+    if (sub_mode) {
+        if (i2c_start_send(b, addr >> 1) || i2c_send(b, sub)) {
+            goto nak;
+        }
+        if (recv) {
+            if (i2c_start_recv(b, raddr >> 1)) {
+                goto nak;
+            }
+        }
+    } else if (recv ? i2c_start_recv(b, addr >> 1)
+                    : i2c_start_send(b, addr >> 1)) {
+        goto nak;
+    }
+
+    if (recv) {
+        for (i = 0; i < count; i++) {
+            s->i2c_rsp[1 + i] = i2c_recv(b);
+        }
+        i2c_nack(b);
+        i2c_end_transfer(b);
+        s->i2c_rsp[0] = PMU_I2C_STATUS_DATAREAD;
+        s->i2c_rsp_sz = 1 + count;
+        return;
+    }
+    for (i = 0; i < MIN(count, len); i++) {
+        if (i2c_send(b, data[i])) {
+            goto nak;
+        }
+    }
+    i2c_end_transfer(b);
+    pmu_i2c_result(s, PMU_I2C_STATUS_OK);
+    return;
+
+nak:
+    i2c_end_transfer(b);
+    pmu_i2c_result(s, PMU_I2C_STATUS_NAK);
+}
+
+static void pmu_cmd_i2c(PMUState *s,
+                        const uint8_t *in_data, uint8_t in_len,
+                        uint8_t *out_data, uint8_t *out_len)
+{
+    if (in_len == 1 && in_data[0] == PMU_I2C_BUS_STATUS) {
+        if (s->i2c_rsp_sz) {
+            memcpy(out_data, s->i2c_rsp, s->i2c_rsp_sz);
+            *out_len = s->i2c_rsp_sz;
+            /* after the outcome, the PMU reports OK until the next one */
+            s->i2c_rsp_sz = 0;
+        } else {
+            out_data[0] = PMU_I2C_STATUS_OK;
+            *out_len = 1;
+        }
+        return;
+    }
+    if (in_len < 7) {
+        qemu_log_mask(LOG_GUEST_ERROR,
+                      "PMU: I2C command, invalid len %d\n", in_len);
+        *out_len = 0;
+        return;
+    }
+    pmu_i2c_transfer(s, in_data, in_data + 7, in_len - 7);
+    out_data[0] = PMU_I2C_STATUS_OK;
+    *out_len = 1;
+}
+
 typedef struct PMUCmdHandler {
     uint8_t command;
     const char *name;
@@ -455,6 +556,7 @@ static const PMUCmdHandler PMUCmdHandlers[] = {
     { PMU_GET_COVER, "GET_COVER", pmu_cmd_get_cover },
     { PMU_DOWNLOAD_STATUS, "DOWNLOAD STATUS", pmu_cmd_download_status },
     { PMU_READ_PMU_RAM, "READ PMGR RAM", pmu_cmd_read_pmu_ram },
+    { PMU_I2C_CMD, "I2C", pmu_cmd_i2c },
 };
 
 static void pmu_dispatch_cmd(PMUState *s)
@@ -663,6 +765,25 @@ static bool pmu_adb_state_needed(void *opaque)
     return s->has_adb;
 }
 
+static bool pmu_i2c_state_needed(void *opaque)
+{
+    PMUState *s = opaque;
+
+    return s->i2c_rsp_sz != 0;
+}
+
+static const VMStateDescription vmstate_pmu_i2c = {
+    .name = "pmu/i2c",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = pmu_i2c_state_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT8(i2c_rsp_sz, PMUState),
+        VMSTATE_BUFFER(i2c_rsp, PMUState),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 static const VMStateDescription vmstate_pmu_adb = {
     .name = "pmu/adb",
     .version_id = 1,
@@ -700,6 +821,7 @@ static const VMStateDescription vmstate_pmu = {
     },
     .subsections = (const VMStateDescription * const []) {
         &vmstate_pmu_adb,
+        &vmstate_pmu_i2c,
         NULL
     }
 };
@@ -713,6 +835,7 @@ static void pmu_reset(DeviceState *dev)
     s->intbits = 0;
 
     s->cmd_state = pmu_state_idle;
+    s->i2c_rsp_sz = 0;
 }
 
 static void pmu_realize(DeviceState *dev, Error **errp)
@@ -735,6 +858,11 @@ static void pmu_realize(DeviceState *dev, Error **errp)
     s->one_sec_timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, pmu_one_sec_timer, s);
     s->one_sec_target = qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + 1000;
     timer_mod(s->one_sec_timer, s->one_sec_target);
+
+    for (int i = 0; i < PMU_I2C_BUSES; i++) {
+        g_autofree char *name = g_strdup_printf("pmu-i2c.%d", i);
+        s->i2c[i] = i2c_init_bus(dev, name);
+    }
 
     if (s->has_adb) {
         qbus_init(adb_bus, sizeof(*adb_bus), TYPE_ADB_BUS, dev, "adb.0");

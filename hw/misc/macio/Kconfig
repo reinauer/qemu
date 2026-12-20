@@ -3,6 +3,7 @@ config CUDA
 
 config MAC_PMU
     bool
+    select I2C
 
 config MAC_DBDMA
     bool

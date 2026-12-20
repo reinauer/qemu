@@ -13,6 +13,7 @@
 #include "hw/input/adb.h"
 #include "hw/misc/mos6522.h"
 #include "hw/misc/macio/gpio.h"
+#include "hw/i2c/i2c.h"
 #include "qom/object.h"
 
 /*
@@ -92,6 +93,10 @@
 #define PMU_I2C_STATUS_OK          0
 #define PMU_I2C_STATUS_DATAREAD    1
 #define PMU_I2C_STATUS_BUSY        0xfe
+
+/* the PMU's own I2C buses, numbered from 0 */
+#define PMU_I2C_BUSES              3
+#define PMU_I2C_MAX_DATA           16
 
 /* Kind of PMU (model) */
 enum {
@@ -227,6 +232,11 @@ struct PMUState {
 
     /* GPIO */
     MacIOGPIOState *gpio;
+
+    /* I2C: the result of the last transfer, for the next status request */
+    I2CBus *i2c[PMU_I2C_BUSES];
+    uint8_t i2c_rsp_sz;
+    uint8_t i2c_rsp[PMU_I2C_MAX_DATA + 1];
 };
 
 #define TYPE_VIA_PMU "via-pmu"
