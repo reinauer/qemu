@@ -303,6 +303,19 @@ static void macio_newworld_realize(PCIDevice *d, Error **errp)
                           0x1000);
     memory_region_add_subregion(&s->bar, 0x15000, timer_memory);
 
+    if (ns->has_i2c) {
+        SysBusDevice *i2c_sbd;
+
+        /* I2C controller */
+        object_initialize_child(OBJECT(s), "i2c", &ns->i2c, TYPE_KEYWEST_I2C);
+        i2c_sbd = SYS_BUS_DEVICE(&ns->i2c);
+        if (!sysbus_realize(i2c_sbd, errp)) {
+            return;
+        }
+        memory_region_add_subregion(&s->bar, 0x18000,
+                                    sysbus_mmio_get_region(i2c_sbd, 0));
+    }
+
     if (ns->has_pmu) {
         /* GPIOs */
         if (!qdev_realize(DEVICE(&ns->gpio), BUS(&s->macio_bus), errp)) {
@@ -408,6 +421,7 @@ static const VMStateDescription vmstate_macio_newworld = {
 static const Property macio_newworld_properties[] = {
     DEFINE_PROP_BOOL("has-pmu", NewWorldMacIOState, has_pmu, false),
     DEFINE_PROP_BOOL("has-adb", NewWorldMacIOState, has_adb, false),
+    DEFINE_PROP_BOOL("has-i2c", NewWorldMacIOState, has_i2c, false),
 };
 
 static void macio_newworld_class_init(ObjectClass *oc, const void *data)
