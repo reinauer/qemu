@@ -263,7 +263,8 @@ static void ati_vga_vblank_irq(void *opaque)
 
     timer_mod(&s->vblank_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
               NANOSECONDS_PER_SECOND / 60);
-    s->regs.gen_int_status |= CRTC_VBLANK_INT;
+    /* the vertical sync pulse falls in every vertical blank */
+    s->regs.gen_int_status |= CRTC_VBLANK_INT | CRTC_VSYNC_INT;
     ati_vga_update_irq(s);
 }
 
@@ -599,13 +600,9 @@ static void ati_mm_write(void *opaque, hwaddr addr,
         break;
     }
     case GEN_INT_CNTL:
+        /* the status bits latch regardless; this only gates the interrupt */
         s->regs.gen_int_cntl = data;
-        if (data & CRTC_VBLANK_INT) {
-            ati_vga_vblank_irq(s);
-        } else {
-            timer_del(&s->vblank_timer);
-            ati_vga_update_irq(s);
-        }
+        ati_vga_update_irq(s);
         break;
     case GEN_INT_STATUS:
         data &= (s->dev_id == PCI_DEVICE_ID_ATI_RAGE128_PF ?
@@ -1196,7 +1193,9 @@ static void ati_vga_reset(DeviceState *dev)
 {
     ATIVGAState *s = ATI_VGA(dev);
 
-    timer_del(&s->vblank_timer);
+    /* vertical blank is flagged in GEN_INT_STATUS every frame */
+    timer_mod(&s->vblank_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+              NANOSECONDS_PER_SECOND / 60);
     ati_vga_update_irq(s);
 
     /* reset vga */
