@@ -42,6 +42,7 @@
 #include "cpu.h"
 #include "helper_regs.h"
 #include "qemu-uae.h"
+#include "qemu-uae-ppc-opts.h"
 
 #include "uae/log.h"
 #include "uae/ppc.h"
@@ -241,22 +242,61 @@ static bool parse_model_string(const char *model_opts, char *model_out,
     return true;
 }
 
-static void log_unknown_ppc_option(const char *opt, size_t len, void *opaque)
+/*
+ * "cacheop_nofault" option: skip the dummy-load translation probe in
+ * dcbf, dcbst and icbi on the 32-bit hash MMU (POWERPC_MMU_32B). Enabled by
+ * default so MorphOS boots on CyberStorm PPC without config changes; can be
+ * disabled via model option "no_cacheop_nofault" / "cacheop_nofault=0" or
+ * QEMU_PPC_CACHEOP_NOFAULT=0. See trans_DCBF() in target/ppc/translate.c.
+ */
+static bool uae_cacheop_nofault = true;
+
+bool qemu_uae_ppc_cacheop_nofault(void)
 {
-    (void)opaque;
-    uae_log("QEMU: ignoring unknown PPC model option '%.*s'\n",
-            (int)len, opt);
+    return uae_cacheop_nofault;
+}
+
+typedef struct UAEPPCOptions {
+    bool cacheop_nofault;
+} UAEPPCOptions;
+
+static void parse_ppc_option(const char *opt, size_t len, void *opaque)
+{
+    UAEPPCOptions *opts = opaque;
+
+    if ((len == strlen("cacheop_nofault") &&
+         strncasecmp(opt, "cacheop_nofault", len) == 0) ||
+        (len == strlen("cacheop_nofault=1") &&
+         strncasecmp(opt, "cacheop_nofault=1", len) == 0)) {
+        opts->cacheop_nofault = true;
+    } else if ((len == strlen("no_cacheop_nofault") &&
+                strncasecmp(opt, "no_cacheop_nofault", len) == 0) ||
+               (len == strlen("cacheop_nofault=0") &&
+                strncasecmp(opt, "cacheop_nofault=0", len) == 0)) {
+        opts->cacheop_nofault = false;
+    } else {
+        uae_log("QEMU: ignoring unknown PPC model option '%.*s'\n",
+                (int)len, opt);
+    }
 }
 
 bool PPCAPI ppc_cpu_init(const char* model_opts, uint32_t hid1)
 {
     char model[64];
+    UAEPPCOptions opts;
+    const char *env_cacheop;
 
     /* In case qemu_uae_init hasn't been called by the user yet */
     qemu_uae_init();
 
+    opts.cacheop_nofault = true;
+    env_cacheop = getenv("QEMU_PPC_CACHEOP_NOFAULT");
+    if (env_cacheop && env_cacheop[0]) {
+        opts.cacheop_nofault = (strcmp(env_cacheop, "0") != 0);
+    }
+
     if (!parse_model_string(model_opts, model, sizeof(model),
-                            log_unknown_ppc_option, NULL)) {
+                            parse_ppc_option, &opts)) {
         return false;
     }
 
@@ -268,7 +308,20 @@ bool PPCAPI ppc_cpu_init(const char* model_opts, uint32_t hid1)
     }
     uae_log("QEMU: ppc_cpu_init_with_model %s => %s\n", model, qemu_model);
     state.hid1 = hid1;
-    return initialize(qemu_model);
+    if (!initialize(qemu_model)) {
+        return false;
+    }
+
+    /* Only a successful first initialisation updates runtime options. */
+    uae_cacheop_nofault = opts.cacheop_nofault;
+    if (uae_cacheop_nofault) {
+        uae_log("QEMU: PPC dcbf/dcbst/icbi without translation probe "
+                "(cacheop_nofault, 32-bit hash MMU only)\n");
+    } else {
+        uae_log("QEMU: PPC dcbf/dcbst/icbi translation probe enabled "
+                "(cacheop_nofault=0)\n");
+    }
+    return true;
 }
 
 bool PPCAPI qemu_uae_ppc_init(const char* model, uint32_t hid1)

@@ -74,7 +74,8 @@ The library exports the following functions for UAE integration:
 ### PPC CPU Control
 
 - `ppc_cpu_init(const char *model, uint32_t hid1)` - Initialize PPC CPU
-  - Supported models: `603ev`, `604e`
+  - Supported models: `603ev`, `604e` (or any QEMU PPC CPU name)
+  - Optional `;`- or `+`-separated flags after the model name (unknown flags are logged and skipped), e.g. `604e;no_cacheop_nofault`
 - `ppc_cpu_reset()` - Reset the CPU
 - `ppc_cpu_run_continuous()` - Run the CPU main loop
 - `ppc_cpu_set_state(int state)` - Pause/resume CPU
@@ -156,6 +157,7 @@ A/B comparisons and for ruling one out when debugging.
 | `QEMU_PPC_IDLE` | A `b .` loop with external interrupts enabled sleeps until an interrupt arrives | 603e, 604e |
 | `QEMU_PPC_TLB_CLASSES` | `tlbie` flushes only its TLB congruence class instead of the whole TLB | 604e (hash MMU) |
 | `QEMU_PPC_FAST_SC` | `sc` delivered from translated code | G3/G4 only; inactive for 603e/604e |
+| `QEMU_PPC_CACHEOP_NOFAULT` | Skip the dummy-load translation probe in `dcbf`/`dcbst`/`icbi` (avoids MorphOS CyberStorm PPC SCSI DSI hang; also controllable via `cacheop_nofault` / `no_cacheop_nofault` model options) | 604e (hash MMU) |
 
 Two further changes have no switch: interrupt checks after exceptions,
 `rfi` and `mtmsr` skip the global lock when no interrupt is pending, and

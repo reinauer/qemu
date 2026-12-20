@@ -19,6 +19,9 @@
  */
 
 #include "qemu/osdep.h"
+#ifdef QEMU_UAE
+#include "uae/qemu-uae-ppc-opts.h"
+#endif
 #include "cpu.h"
 #include "internal.h"
 #include "exec/target_page.h"
@@ -198,6 +201,9 @@ struct DisasContext {
     bool has_bhrb;
 #endif
     bool fpu_enabled;
+#ifdef QEMU_UAE
+    bool uae_cacheop_nofault;
+#endif
     bool altivec_enabled;
     bool vsx_enabled;
     bool spe_enabled;
@@ -4439,6 +4445,22 @@ static bool trans_DCBF(DisasContext *ctx, arg_X_l *a)
         return true;
     }
 
+#ifdef QEMU_UAE
+    /*
+     * "cacheop_nofault" (default on for POWERPC_MMU_32B; disable via model
+     * option no_cacheop_nofault / cacheop_nofault=0 or
+     * QEMU_PPC_CACHEOP_NOFAULT=0): return before issuing the dummy load probe
+     * for dcbf, dcbst and icbi. MorphOS on CyberStorm PPC (604e) sets bit
+     * 0x40000000 in a PTE word 0 before running a dcbf/icbi loop over the
+     * page and rewriting the PTE; without a hardware TLB hit, QEMU's hash
+     * walk misses the modified PTE and raises a repeated DSI. dcbi and dcbz
+     * are unchanged.
+     */
+    if (ctx->uae_cacheop_nofault) {
+        return true;
+    }
+#endif
+
     gen_set_access_type(ctx, ACCESS_CACHE);
     EA = do_ea_calc(ctx, a->ra, cpu_gpr[a->rb]);
     gen_qemu_ld8u(ctx, EA, EA);
@@ -4451,6 +4473,12 @@ static bool trans_DCBST(DisasContext *ctx, arg_X_ea *a)
     TCGv EA;
 
     REQUIRE_INSNS_FLAGS(ctx, CACHE);
+
+#ifdef QEMU_UAE
+    if (ctx->uae_cacheop_nofault) {
+        return true;
+    }
+#endif
 
     gen_set_access_type(ctx, ACCESS_CACHE);
     EA = do_ea_calc(ctx, a->ra, cpu_gpr[a->rb]);
@@ -4517,6 +4545,12 @@ static bool trans_ICBI(DisasContext *ctx, arg_X_ea *a)
     TCGv EA;
 
     REQUIRE_INSNS_FLAGS(ctx, CACHE_ICBI);
+
+#ifdef QEMU_UAE
+    if (ctx->uae_cacheop_nofault) {
+        return true;
+    }
+#endif
 
     gen_set_access_type(ctx, ACCESS_CACHE);
 
@@ -5189,6 +5223,10 @@ static void ppc_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
     ctx->le_mode = (hflags >> HFLAGS_LE) & 1;
     ctx->default_tcg_memop_mask = ctx->le_mode ? MO_LE : MO_BE;
     ctx->flags = env->flags;
+#ifdef QEMU_UAE
+    ctx->uae_cacheop_nofault = qemu_uae_ppc_cacheop_nofault() &&
+                               env->mmu_model == POWERPC_MMU_32B;
+#endif
 #if defined(TARGET_PPC64)
     ctx->excp_model = env->excp_model;
     ctx->sf_mode = (hflags >> HFLAGS_64) & 1;
