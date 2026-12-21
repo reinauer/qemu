@@ -375,9 +375,15 @@ static uint64_t ati_mm_read(void *opaque, hwaddr addr, unsigned int size)
         val = s->regs.re_top_left;
         break;
     case CONFIG_APER_0_BASE:
+        val = pci_default_read_config(&s->dev,
+                                      PCI_BASE_ADDRESS_0, size) & 0xfffffff0;
+        break;
     case CONFIG_APER_1_BASE:
         val = pci_default_read_config(&s->dev,
                                       PCI_BASE_ADDRESS_0, size) & 0xfffffff0;
+        if (s->dev_id != PCI_DEVICE_ID_ATI_RAGE128_PF) {
+            val += memory_region_size(&s->linear_aper) / 2;
+        }
         break;
     case CONFIG_APER_SIZE:
         val = memory_region_size(&s->linear_aper) / 2;
@@ -1264,6 +1270,18 @@ static void ati_vga_realize(PCIDevice *dev, Error **errp)
     memory_region_init(&s->linear_aper, OBJECT(dev), "ati-linear-aperture0",
                        s->linear_aper_sz);
     memory_region_add_subregion(&s->linear_aper, 0, &vga->vram);
+    /*
+     * Radeons show the frame buffer a second time in the upper half of
+     * the aperture, as aperture 1, which has its own byte swapping.
+     */
+    if (s->dev_id != PCI_DEVICE_ID_ATI_RAGE128_PF &&
+        vga->vram_size <= s->linear_aper_sz / 2) {
+        memory_region_init_alias(&s->linear_aper1, OBJECT(dev),
+                                 "ati-linear-aperture1", &vga->vram, 0,
+                                 vga->vram_size);
+        memory_region_add_subregion(&s->linear_aper, s->linear_aper_sz / 2,
+                                    &s->linear_aper1);
+    }
 
     pci_register_bar(dev, 0, PCI_BASE_ADDRESS_MEM_PREFETCH, &s->linear_aper);
     pci_register_bar(dev, 1, PCI_BASE_ADDRESS_SPACE_IO, &s->io);

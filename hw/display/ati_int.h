@@ -139,6 +139,7 @@ struct ATIVGAState {
     I2CDDCState i2cddc;
     uint64_t linear_aper_sz;
     MemoryRegion linear_aper;
+    MemoryRegion linear_aper1;
     MemoryRegion io;
     MemoryRegion mm;
     ATIVGARegs regs;
