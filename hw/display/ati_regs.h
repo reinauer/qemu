@@ -478,6 +478,7 @@
 /* DP_GUI_MASTER_CNTL ROP3 named constants */
 #define GMC_ROP3_MASK                           0x00ff0000
 #define ROP3_BLACKNESS                          0x00000000
+#define ROP3_DSTINVERT                          0x00550000
 #define ROP3_SRCCOPY                            0x00cc0000
 #define ROP3_PATCOPY                            0x00f00000
 #define ROP3_WHITENESS                          0x00ff0000

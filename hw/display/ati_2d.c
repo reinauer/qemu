@@ -318,6 +318,14 @@ static bool ati_2d_do_blt(const ATI2DCtx *ctx, uint8_t use_pixman)
         }
         break;
     }
+    case ROP3_DSTINVERT:
+        for (y = 0; y < vis_dst.height; y++) {
+            i = vis_dst.x * bypp + (vis_dst.y + y) * ctx->dst_stride;
+            for (x = 0; x < vis_dst.width * bypp; x++) {
+                ctx->dst_bits[i + x] ^= 0xff;
+            }
+        }
+        break;
     default:
         qemu_log_mask(LOG_UNIMP, "Unimplemented ati_2d blt op %x\n",
                       ctx->rop3 >> 16);
