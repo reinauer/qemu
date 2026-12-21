@@ -168,6 +168,52 @@ static void core99_machine_reset(MachineState *machine, ResetType type)
 }
 
 /* PowerPC Mac99 hardware initialisation */
+/*
+ * The interrupt sources of the devices a Mac mini's Boot ROM knows, from
+ * the interrupt-map properties it gives its PCI buses.
+ */
+typedef struct Core99SlotIRQ {
+    uint8_t slot;
+    uint8_t irq;
+} Core99SlotIRQ;
+
+static const Core99SlotIRQ macmini_main_irqs[] = {
+    { 0x18, 0x1b }, { 0x19, 0x1c }, { 0x1a, 0x1d },     /* USB 1.1 */
+    { 0x1b, 0x3f },                                     /* USB 2.0 */
+    { }
+};
+
+static const Core99SlotIRQ macmini_agp_irqs[] = {
+    { 0x10, 0x30 },                                     /* graphics */
+    { }
+};
+
+static const Core99SlotIRQ macmini_internal_irqs[] = {
+    { 0x0d, 0x27 },                                     /* ATA/100 */
+    { 0x0e, 0x28 },                                     /* FireWire */
+    { 0x0f, 0x29 },                                     /* Ethernet */
+    { }
+};
+
+/* Other slots share the lines of QEMU's generic swizzle */
+static void core99_connect_slot_irqs(DeviceState *host, DeviceState *pic,
+                                     const Core99SlotIRQ *map)
+{
+    const Core99SlotIRQ *m;
+    int slot, irq;
+
+    for (slot = 0; slot < PCI_SLOT_MAX; slot++) {
+        irq = 0x1b + (slot & 3);
+        for (m = map; m->slot; m++) {
+            if (m->slot == slot) {
+                irq = m->irq;
+            }
+        }
+        qdev_connect_gpio_out_named(host, "slot-irq", slot,
+                                    qdev_get_gpio_in(pic, irq));
+    }
+}
+
 static void ppc_core99_init(MachineState *machine)
 {
     Core99MachineState *core99_machine = CORE99_MACHINE(machine);
@@ -397,6 +443,8 @@ static void ppc_core99_init(MachineState *machine)
         /* Use values found on a real PowerMac */
         /* Uninorth AGP bus */
         uninorth_agp_dev = qdev_new(TYPE_UNI_NORTH_AGP_HOST_BRIDGE);
+        qdev_prop_set_bit(uninorth_agp_dev, "irq-per-slot",
+                          core99_machine->apple_rom);
         s = SYS_BUS_DEVICE(uninorth_agp_dev);
         sysbus_realize_and_unref(s, &error_fatal);
         sysbus_mmio_map(s, 0, 0xf0800000);
@@ -407,6 +455,10 @@ static void ppc_core99_init(MachineState *machine)
         /* Uninorth internal bus */
         uninorth_internal_dev = qdev_new(
                                 TYPE_UNI_NORTH_INTERNAL_PCI_HOST_BRIDGE);
+        if (core99_machine->apple_rom) {
+            qdev_prop_set_bit(uninorth_internal_dev, "irq-per-slot", true);
+            qdev_prop_set_uint8(uninorth_internal_dev, "bridge-slot", 11);
+        }
         s = SYS_BUS_DEVICE(uninorth_internal_dev);
         sysbus_realize_and_unref(s, &error_fatal);
         sysbus_mmio_map(s, 0, 0xf4800000);
@@ -416,6 +468,8 @@ static void ppc_core99_init(MachineState *machine)
         /* Uninorth main bus - this must be last to make it the default */
         uninorth_pci_dev = qdev_new(TYPE_UNI_NORTH_PCI_HOST_BRIDGE);
         qdev_prop_set_uint32(uninorth_pci_dev, "ofw-addr", 0xf2000000);
+        qdev_prop_set_bit(uninorth_pci_dev, "irq-per-slot",
+                          core99_machine->apple_rom);
         s = SYS_BUS_DEVICE(uninorth_pci_dev);
         sysbus_realize_and_unref(s, &error_fatal);
         sysbus_mmio_map(s, 0, 0xf2800000);
@@ -458,13 +512,20 @@ static void ppc_core99_init(MachineState *machine)
     }
 
     pic_dev = DEVICE(object_resolve_path_component(macio, "pic"));
-    for (i = 0; i < 4; i++) {
-        qdev_connect_gpio_out(uninorth_pci_dev, i,
-                              qdev_get_gpio_in(pic_dev, 0x1b + i));
+    if (core99_machine->apple_rom && uninorth_internal_dev) {
+        core99_connect_slot_irqs(uninorth_pci_dev, pic_dev, macmini_main_irqs);
+        core99_connect_slot_irqs(uninorth_agp_dev, pic_dev, macmini_agp_irqs);
+        core99_connect_slot_irqs(uninorth_internal_dev, pic_dev,
+                                 macmini_internal_irqs);
+    } else {
+        for (i = 0; i < 4; i++) {
+            qdev_connect_gpio_out(uninorth_pci_dev, i,
+                                  qdev_get_gpio_in(pic_dev, 0x1b + i));
+        }
     }
 
     /* TODO: additional PCI buses only wired up for 32-bit machines */
-    if (PPC_INPUT(env) != PPC_FLAGS_INPUT_970) {
+    if (PPC_INPUT(env) != PPC_FLAGS_INPUT_970 && !core99_machine->apple_rom) {
         /* Uninorth AGP bus */
         for (i = 0; i < 4; i++) {
             qdev_connect_gpio_out(uninorth_agp_dev, i,
@@ -491,11 +552,29 @@ static void ppc_core99_init(MachineState *machine)
     /* We only emulate 2 out of 3 IDE controllers for now */
     ide_drive_get(hd, ARRAY_SIZE(hd));
 
-    macio_ide = MACIO_IDE(object_resolve_path_component(macio, "ide[0]"));
-    macio_ide_init_drives(macio_ide, hd);
+    if (core99_machine->apple_rom && uninorth_internal_dev) {
+        /*
+         * A Mac mini has its disk and optical drive on the Kauai ATA/100
+         * controller, device 0xd of the internal bus, and MacIO's ata-3
+         * channel unused.
+         */
+        PCIBus *internal_bus = PCI_HOST_BRIDGE(uninorth_internal_dev)->bus;
+        PCIDevice *kauai = pci_create_simple(internal_bus, PCI_DEVFN(0xd, 0),
+                                             "kauai-ata");
 
-    macio_ide = MACIO_IDE(object_resolve_path_component(macio, "ide[1]"));
-    macio_ide_init_drives(macio_ide, &hd[MAX_IDE_DEVS]);
+        macio_ide = MACIO_IDE(object_resolve_path_component(OBJECT(kauai),
+                                                            "ide"));
+        macio_ide_init_drives(macio_ide, hd);
+
+        macio_ide = MACIO_IDE(object_resolve_path_component(macio, "ide[0]"));
+        macio_ide_init_drives(macio_ide, &hd[MAX_IDE_DEVS]);
+    } else {
+        macio_ide = MACIO_IDE(object_resolve_path_component(macio, "ide[0]"));
+        macio_ide_init_drives(macio_ide, hd);
+
+        macio_ide = MACIO_IDE(object_resolve_path_component(macio, "ide[1]"));
+        macio_ide_init_drives(macio_ide, &hd[MAX_IDE_DEVS]);
+    }
 
     if (has_adb) {
         if (has_pmu) {
