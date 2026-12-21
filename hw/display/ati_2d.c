@@ -349,6 +349,126 @@ void ati_2d_blt(ATIVGAState *s)
     }
 }
 
+static uint8_t ati_host_byte(const uint32_t *data, unsigned int i)
+{
+    return data[i / 4] >> (8 * (i % 4));
+}
+
+/*
+ * A blit of host data that a command packet brings whole.  With byte
+ * alignment, each row of monochrome data starts on a new byte.
+ */
+void ati_2d_host_blt(ATIVGAState *s, const uint32_t *data, unsigned int count)
+{
+    ATI2DCtx ctx;
+    QemuRect vis;
+    uint32_t src_source = s->regs.dp_mix & DP_SRC_SOURCE;
+    uint32_t src_datatype = s->regs.dp_datatype & DP_SRC_DATATYPE;
+    bool lsb_first = s->regs.dp_datatype & DP_BYTE_PIX_ORDER;
+    const uint8_t *vram_end = s->vga.vram_ptr + s->vga.vram_size;
+    unsigned int bypp, x, y, row_bits, bytes = count * 4;
+    uint32_t fg, bg;
+
+    /* Finish any HOST_DATA blit started through the registers */
+    ati_host_data_finish(s);
+
+    setup_2d_blt_ctx(s, &ctx);
+    if (src_source != DP_SRC_HOST && src_source != DP_SRC_HOST_BYTEALIGN) {
+        qemu_log_mask(LOG_GUEST_ERROR,
+                      "host_blt: src_source %x is not host data\n", src_source);
+        return;
+    }
+    if (ctx.bpp != 8 && ctx.bpp != 16 && ctx.bpp != 32) {
+        qemu_log_mask(LOG_UNIMP, "host_blt: unsupported bpp %d\n", ctx.bpp);
+        return;
+    }
+    if (ctx.rop3 != ROP3_SRCCOPY) {
+        qemu_log_mask(LOG_UNIMP, "host_blt: unsupported rop %x\n",
+                      ctx.rop3 >> 16);
+        return;
+    }
+    if (!ctx.left_to_right || !ctx.top_to_bottom) {
+        qemu_log_mask(LOG_UNIMP, "host_blt: unsupported blit direction\n");
+        return;
+    }
+    qemu_rect_intersect(&ctx.dst, &ctx.scissor, &vis);
+    if (!vis.width || !vis.height) {
+        return;
+    }
+    bypp = ctx.bpp / 8;
+    if (ctx.dst_bits + (vis.y + vis.height - 1) * ctx.dst_stride +
+        (vis.x + vis.width) * bypp > vram_end) {
+        qemu_log_mask(LOG_UNIMP, "host_blt outside vram not implemented\n");
+        return;
+    }
+
+    fg = make_filler(ctx.bpp, s->regs.dp_src_frgd_clr);
+    bg = make_filler(ctx.bpp, s->regs.dp_src_bkgd_clr);
+    if (ctx.need_swap) {
+        bswap32s(&fg);
+        bswap32s(&bg);
+    }
+    row_bits = ctx.dst.width;
+    if (src_source == DP_SRC_HOST_BYTEALIGN) {
+        row_bits = ROUND_UP(row_bits, 8);
+    }
+
+    for (y = 0; y < ctx.dst.height; y++) {
+        int py = ctx.dst.y + y;
+
+        if (py < vis.y || py >= vis.y + vis.height) {
+            continue;
+        }
+        for (x = 0; x < ctx.dst.width; x++) {
+            int px = ctx.dst.x + x;
+            uint8_t *p = ctx.dst_bits + py * ctx.dst_stride + px * bypp;
+            uint32_t val;
+
+            if (px < vis.x || px >= vis.x + vis.width) {
+                continue;
+            }
+            if (src_datatype == SRC_COLOR) {
+                unsigned int i = (y * ctx.dst.width + x) * bypp;
+
+                if (i + bypp > bytes) {
+                    goto done;
+                }
+                val = ati_host_byte(data, i);
+                if (bypp > 1) {
+                    val |= ati_host_byte(data, i + 1) << 8;
+                }
+                if (bypp > 2) {
+                    val |= ati_host_byte(data, i + 2) << 16 |
+                           ati_host_byte(data, i + 3) << 24;
+                }
+                if (ctx.need_swap) {
+                    val = bypp == 4 ? bswap32(val) :
+                          bypp == 2 ? bswap16(val) : val;
+                }
+            } else {
+                unsigned int bit = y * row_bits + x;
+                uint8_t byte;
+
+                if (bit / 8 >= bytes) {
+                    goto done;
+                }
+                byte = ati_host_byte(data, bit / 8);
+                if (byte & (lsb_first ? BIT(bit % 8) : 0x80 >> (bit % 8))) {
+                    val = fg;
+                } else if (src_datatype == SRC_MONO_FRGD_BKGD) {
+                    val = bg;
+                } else {
+                    continue;
+                }
+            }
+            stn_he_p(p, bypp, val);
+        }
+    }
+done:
+    ctx.dst = vis;
+    ati_set_dirty(&ctx);
+}
+
 bool ati_host_data_flush(ATIVGAState *s)
 {
     ATI2DCtx ctx, chunk;

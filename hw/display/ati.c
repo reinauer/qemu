@@ -746,6 +746,11 @@ static void ati_mm_write(void *opaque, hwaddr addr,
             s->vga.big_endian_fb = true;
         }
         break;
+    case PM4_FIFO_DATA_EVEN ... PM4_FIFO_END - 1:
+        if (size == 4) {
+            ati_cp_fifo_write(s, data);
+        }
+        break;
     case CRTC_H_TOTAL_DISP:
         s->regs.crtc_h_total_disp = data & 0x07ff07ff;
         break;
@@ -1108,7 +1113,18 @@ static void ati_mm_aper_write(void *opaque, hwaddr addr, uint64_t data,
     ATIVGAState *s = opaque;
     hwaddr reg = ati_mm_swap_addr(s, addr, size);
 
+    /* The command FIFO takes packets in little-endian order regardless */
+    if (addr >= PM4_FIFO_DATA_EVEN && addr < PM4_FIFO_END) {
+        ati_mm_write(opaque, addr, data, size);
+        return;
+    }
     ati_mm_write(opaque, reg, ati_mm_swap(s, data, size), size);
+}
+
+/* Register writes from command packets */
+void ati_reg_write(ATIVGAState *s, hwaddr addr, uint32_t data)
+{
+    ati_mm_write(s, addr, data, 4);
 }
 
 /* The VRAM offset of an address in the chip's memory space */
@@ -1246,6 +1262,7 @@ static void ati_vga_reset(DeviceState *dev)
     s->regs.mc_fb_location = 0;
     s->regs.surface_cntl = 0;
     s->fb_swapped = false;
+    ati_cp_reset(s);
 }
 
 static void ati_vga_exit(PCIDevice *dev)

@@ -34,6 +34,7 @@
 #define ATI_RAGE128_LINEAR_APER_SIZE (64 * MiB)
 #define ATI_R100_LINEAR_APER_SIZE (128 * MiB)
 #define ATI_HOST_DATA_ACC_BITS 128
+#define ATI_CP_MAX_PACKET 0x4000
 
 #define TYPE_ATI_VGA "ati-vga"
 OBJECT_DECLARE_SIMPLE_TYPE(ATIVGAState, ATI_VGA)
@@ -99,6 +100,15 @@ typedef struct ATIVGARegs {
     uint32_t surface_cntl;
 } ATIVGARegs;
 
+/* A command packet that the CP is receiving through its PIO FIFO */
+typedef struct ATICPState {
+    uint32_t header;
+    uint32_t left;      /* dwords of the packet still to come */
+    uint32_t reg;       /* type 0: register the next dword goes to */
+    uint32_t len;       /* dwords received */
+    uint32_t data[ATI_CP_MAX_PACKET];
+} ATICPState;
+
 typedef struct ATIHostDataState {
     bool active;
     uint32_t row;
@@ -127,15 +137,21 @@ struct ATIVGAState {
     MemoryRegion mm;
     ATIVGARegs regs;
     ATIHostDataState host_data;
+    ATICPState cp;
     bool fb_swapped;
 };
 
 const char *ati_reg_name(int num);
 
+void ati_reg_write(ATIVGAState *s, hwaddr addr, uint32_t data);
 uint32_t ati_vram_offset(const ATIVGAState *s, uint32_t addr);
 
 void ati_2d_blt(ATIVGAState *s);
+void ati_2d_host_blt(ATIVGAState *s, const uint32_t *data, unsigned int count);
 bool ati_host_data_flush(ATIVGAState *s);
 void ati_host_data_finish(ATIVGAState *s);
+
+void ati_cp_reset(ATIVGAState *s);
+void ati_cp_fifo_write(ATIVGAState *s, uint32_t data);
 
 #endif /* ATI_INT_H */

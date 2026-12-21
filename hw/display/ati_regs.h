@@ -175,6 +175,7 @@
  */
 #define PM4_FIFO_DATA_EVEN                      0x1000
 #define PM4_FIFO_DATA_ODD                       0x1004
+#define PM4_FIFO_END                            0x1400
 
 #define DST_OFFSET                              0x1404
 #define DST_PITCH                               0x1408
@@ -505,5 +506,19 @@
 /* SURFACE_CNTL bits */
 #define NONSURF_AP0_SWP_32BPP                   0x00200000
 #define NONSURF_AP1_SWP_32BPP                   0x00800000
+
+/* CP packets */
+#define CP_PACKET_TYPE(h)                       ((h) >> 30)
+#define CP_PACKET_COUNT(h)                      ((((h) >> 16) & 0x3fff) + 1)
+#define CP_PACKET0_REG(h)                       (((h) & 0x1fff) << 2)
+#define CP_PACKET0_ONE_REG_WR                   0x00008000
+#define CP_PACKET1_REG0(h)                      (((h) & 0x7ff) << 2)
+#define CP_PACKET1_REG1(h)                      ((((h) >> 11) & 0x7ff) << 2)
+#define CP_PACKET3_OPCODE(h)                    (((h) >> 8) & 0x7f)
+#define CP_PACKET3_NOP                          0x10
+#define CP_PACKET3_HOSTDATA_BLT                 0x14
+#define CP_PACKET3_SET_SCISSORS                 0x1e
+#define CP_PACKET3_WAIT_FOR_IDLE                0x26
+#define CP_PACKET3_3D_DRAW_IMMD                 0x29
 
 #endif /* ATI_REGS_H */
