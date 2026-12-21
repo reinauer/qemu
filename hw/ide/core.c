@@ -2400,6 +2400,14 @@ void ide_ctrl_write(void *opaque, uint32_t addr, uint32_t val)
                                          ide_bus_perform_srst, bus);
     }
 
+    /*
+     * While nIEN is set the drive releases INTRQ, so an interrupt that
+     * was raised before no longer reaches the host.
+     */
+    if (val & IDE_CTRL_DISABLE_IRQ) {
+        qemu_irq_lower(bus->irq);
+    }
+
     bus->cmd = val;
 }
 
