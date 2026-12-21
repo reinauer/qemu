@@ -25,6 +25,7 @@
 #ifndef UNINORTH_H
 #define UNINORTH_H
 
+#include "hw/pci/pci.h"
 #include "hw/pci/pci_host.h"
 #include "hw/i2c/keywest_i2c.h"
 #include "qom/object.h"
@@ -52,7 +53,10 @@ struct UNINHostState {
     PCIHostState parent_obj;
 
     uint32_t ofw_addr;
+    bool irq_per_slot;
+    uint8_t bridge_slot;
     qemu_irq irqs[4];
+    qemu_irq slot_irqs[PCI_SLOT_MAX];
     MemoryRegion pci_mmio;
     MemoryRegion pci_hole;
     MemoryRegion pci_hole_high;

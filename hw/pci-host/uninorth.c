@@ -44,6 +44,39 @@ static void pci_unin_set_irq(void *opaque, int irq_num, int level)
     qemu_set_irq(s->irqs[irq_num], level);
 }
 
+/*
+ * In a Mac each slot has an interrupt line of its own, and the firmware
+ * gives every device its line in a fixed table.
+ */
+static int pci_unin_map_slot_irq(PCIDevice *pci_dev, int irq_num)
+{
+    return PCI_SLOT(pci_dev->devfn);
+}
+
+static void pci_unin_set_slot_irq(void *opaque, int irq_num, int level)
+{
+    UNINHostState *s = opaque;
+
+    trace_unin_set_irq(irq_num, level);
+    qemu_set_irq(s->slot_irqs[irq_num], level);
+}
+
+static PCIBus *pci_unin_register_root_bus(DeviceState *dev, uint8_t devfn_min)
+{
+    UNINHostState *s = container_of(PCI_HOST_BRIDGE(dev), UNINHostState,
+                                    parent_obj);
+
+    if (s->irq_per_slot) {
+        return pci_register_root_bus(dev, NULL, pci_unin_set_slot_irq,
+                                     pci_unin_map_slot_irq, s,
+                                     &s->pci_mmio, &s->pci_io, devfn_min,
+                                     PCI_SLOT_MAX, TYPE_PCI_BUS);
+    }
+    return pci_register_root_bus(dev, NULL, pci_unin_set_irq,
+                                 pci_unin_map_irq, s, &s->pci_mmio,
+                                 &s->pci_io, devfn_min, 4, TYPE_PCI_BUS);
+}
+
 static uint32_t unin_get_config_reg(uint32_t reg, uint32_t addr)
 {
     uint32_t retval;
@@ -116,15 +149,9 @@ static char *pci_unin_main_ofw_unit_address(const SysBusDevice *dev)
 
 static void pci_unin_main_realize(DeviceState *dev, Error **errp)
 {
-    UNINHostState *s = UNI_NORTH_PCI_HOST_BRIDGE(dev);
     PCIHostState *h = PCI_HOST_BRIDGE(dev);
 
-    h->bus = pci_register_root_bus(dev, NULL,
-                                   pci_unin_set_irq, pci_unin_map_irq,
-                                   s,
-                                   &s->pci_mmio,
-                                   &s->pci_io,
-                                   PCI_DEVFN(11, 0), 4, TYPE_PCI_BUS);
+    h->bus = pci_unin_register_root_bus(dev, PCI_DEVFN(11, 0));
 
     pci_create_simple(h->bus, PCI_DEVFN(11, 0), "uni-north-pci");
 
@@ -162,19 +189,15 @@ static void pci_unin_main_init(Object *obj)
     sysbus_init_mmio(sbd, &s->pci_io);
 
     qdev_init_gpio_out(DEVICE(obj), s->irqs, ARRAY_SIZE(s->irqs));
+    qdev_init_gpio_out_named(DEVICE(obj), s->slot_irqs, "slot-irq",
+                             ARRAY_SIZE(s->slot_irqs));
 }
 
 static void pci_u3_agp_realize(DeviceState *dev, Error **errp)
 {
-    UNINHostState *s = U3_AGP_HOST_BRIDGE(dev);
     PCIHostState *h = PCI_HOST_BRIDGE(dev);
 
-    h->bus = pci_register_root_bus(dev, NULL,
-                                   pci_unin_set_irq, pci_unin_map_irq,
-                                   s,
-                                   &s->pci_mmio,
-                                   &s->pci_io,
-                                   PCI_DEVFN(11, 0), 4, TYPE_PCI_BUS);
+    h->bus = pci_unin_register_root_bus(dev, PCI_DEVFN(11, 0));
 
     pci_create_simple(h->bus, PCI_DEVFN(11, 0), "u3-agp");
 }
@@ -206,19 +229,15 @@ static void pci_u3_agp_init(Object *obj)
     sysbus_init_mmio(sbd, &s->pci_io);
 
     qdev_init_gpio_out(DEVICE(obj), s->irqs, ARRAY_SIZE(s->irqs));
+    qdev_init_gpio_out_named(DEVICE(obj), s->slot_irqs, "slot-irq",
+                             ARRAY_SIZE(s->slot_irqs));
 }
 
 static void pci_unin_agp_realize(DeviceState *dev, Error **errp)
 {
-    UNINHostState *s = UNI_NORTH_AGP_HOST_BRIDGE(dev);
     PCIHostState *h = PCI_HOST_BRIDGE(dev);
 
-    h->bus = pci_register_root_bus(dev, NULL,
-                                   pci_unin_set_irq, pci_unin_map_irq,
-                                   s,
-                                   &s->pci_mmio,
-                                   &s->pci_io,
-                                   PCI_DEVFN(11, 0), 4, TYPE_PCI_BUS);
+    h->bus = pci_unin_register_root_bus(dev, PCI_DEVFN(11, 0));
 
     pci_create_simple(h->bus, PCI_DEVFN(11, 0), "uni-north-agp");
 }
@@ -255,6 +274,8 @@ static void pci_unin_agp_init(Object *obj)
     sysbus_init_mmio(sbd, &s->pci_hole_high);
 
     qdev_init_gpio_out(DEVICE(obj), s->irqs, ARRAY_SIZE(s->irqs));
+    qdev_init_gpio_out_named(DEVICE(obj), s->slot_irqs, "slot-irq",
+                             ARRAY_SIZE(s->slot_irqs));
 }
 
 static void pci_unin_internal_realize(DeviceState *dev, Error **errp)
@@ -262,14 +283,10 @@ static void pci_unin_internal_realize(DeviceState *dev, Error **errp)
     UNINHostState *s = UNI_NORTH_INTERNAL_PCI_HOST_BRIDGE(dev);
     PCIHostState *h = PCI_HOST_BRIDGE(dev);
 
-    h->bus = pci_register_root_bus(dev, NULL,
-                                   pci_unin_set_irq, pci_unin_map_irq,
-                                   s,
-                                   &s->pci_mmio,
-                                   &s->pci_io,
-                                   PCI_DEVFN(14, 0), 4, TYPE_PCI_BUS);
+    h->bus = pci_unin_register_root_bus(dev, PCI_DEVFN(s->bridge_slot, 0));
 
-    pci_create_simple(h->bus, PCI_DEVFN(14, 0), "uni-north-internal-pci");
+    pci_create_simple(h->bus, PCI_DEVFN(s->bridge_slot, 0),
+                      "uni-north-internal-pci");
 }
 
 static void pci_unin_internal_init(Object *obj)
@@ -298,6 +315,8 @@ static void pci_unin_internal_init(Object *obj)
     sysbus_init_mmio(sbd, &s->pci_hole);
 
     qdev_init_gpio_out(DEVICE(obj), s->irqs, ARRAY_SIZE(s->irqs));
+    qdev_init_gpio_out_named(DEVICE(obj), s->slot_irqs, "slot-irq",
+                             ARRAY_SIZE(s->slot_irqs));
 }
 
 static void unin_main_pci_host_realize(PCIDevice *d, Error **errp)
@@ -452,6 +471,16 @@ static const TypeInfo unin_internal_pci_host_info = {
 
 static const Property pci_unin_main_pci_host_props[] = {
     DEFINE_PROP_UINT32("ofw-addr", UNINHostState, ofw_addr, -1),
+    DEFINE_PROP_BOOL("irq-per-slot", UNINHostState, irq_per_slot, false),
+};
+
+static const Property pci_unin_host_props[] = {
+    DEFINE_PROP_BOOL("irq-per-slot", UNINHostState, irq_per_slot, false),
+};
+
+static const Property pci_unin_internal_props[] = {
+    DEFINE_PROP_BOOL("irq-per-slot", UNINHostState, irq_per_slot, false),
+    DEFINE_PROP_UINT8("bridge-slot", UNINHostState, bridge_slot, 14),
 };
 
 static void pci_unin_main_class_init(ObjectClass *klass, const void *data)
@@ -478,6 +507,7 @@ static void pci_u3_agp_class_init(ObjectClass *klass, const void *data)
     DeviceClass *dc = DEVICE_CLASS(klass);
 
     dc->realize = pci_u3_agp_realize;
+    device_class_set_props(dc, pci_unin_host_props);
 }
 
 static const TypeInfo pci_u3_agp_info = {
@@ -493,6 +523,7 @@ static void pci_unin_agp_class_init(ObjectClass *klass, const void *data)
     DeviceClass *dc = DEVICE_CLASS(klass);
 
     dc->realize = pci_unin_agp_realize;
+    device_class_set_props(dc, pci_unin_host_props);
 }
 
 static const TypeInfo pci_unin_agp_info = {
@@ -508,6 +539,7 @@ static void pci_unin_internal_class_init(ObjectClass *klass, const void *data)
     DeviceClass *dc = DEVICE_CLASS(klass);
 
     dc->realize = pci_unin_internal_realize;
+    device_class_set_props(dc, pci_unin_internal_props);
 }
 
 static const TypeInfo pci_unin_internal_info = {
