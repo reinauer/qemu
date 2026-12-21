@@ -111,8 +111,8 @@ static void ati_vga_switch_mode(ATIVGAState *s)
             vbe_ioport_write_index(&s->vga, 0, VBE_DISPI_INDEX_ENABLE);
             vbe_ioport_write_data(&s->vga, 0, VBE_DISPI_DISABLED);
             s->vga.big_endian_fb = (s->regs.config_cntl & APER_0_ENDIAN ||
-                                    s->regs.config_cntl & APER_1_ENDIAN ?
-                                    true : false);
+                                    s->regs.config_cntl & APER_1_ENDIAN ||
+                                    s->fb_swapped);
             /* reset VBE regs then set up mode */
             s->vga.vbe_regs[VBE_DISPI_INDEX_XRES] = h;
             s->vga.vbe_regs[VBE_DISPI_INDEX_YRES] = v;
@@ -359,6 +359,9 @@ static uint64_t ati_mm_read(void *opaque, hwaddr addr, unsigned int size)
         break;
     case MC_FB_LOCATION:
         val = s->regs.mc_fb_location;
+        break;
+    case SURFACE_CNTL:
+        val = s->regs.surface_cntl;
         break;
     case CONFIG_APER_0_BASE:
     case CONFIG_APER_1_BASE:
@@ -727,6 +730,21 @@ static void ati_mm_write(void *opaque, hwaddr addr,
         break;
     case MC_FB_LOCATION:
         s->regs.mc_fb_location = data;
+        break;
+    case SURFACE_CNTL:
+        s->regs.surface_cntl = data;
+        /*
+         * The CPU then reaches 32-bit pixels through a byte swapper, so
+         * the frame buffer holds them in its own byte order.  The swap
+         * cannot be undone on each access to the directly mapped VRAM,
+         * so take the frame buffer as big endian from then on, as with
+         * the swap in CONFIG_CNTL; drivers that turn the swap off for a
+         * moment do so between drawing operations.
+         */
+        if (data & (NONSURF_AP0_SWP_32BPP | NONSURF_AP1_SWP_32BPP)) {
+            s->fb_swapped = true;
+            s->vga.big_endian_fb = true;
+        }
         break;
     case CRTC_H_TOTAL_DISP:
         s->regs.crtc_h_total_disp = data & 0x07ff07ff;
@@ -1226,6 +1244,8 @@ static void ati_vga_reset(DeviceState *dev)
     s->host_data.col = 0;
 
     s->regs.mc_fb_location = 0;
+    s->regs.surface_cntl = 0;
+    s->fb_swapped = false;
 }
 
 static void ati_vga_exit(PCIDevice *dev)

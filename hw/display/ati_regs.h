@@ -165,6 +165,7 @@
 #define PM4_MICRO_CNTL                          0x07fc
 #define CAP0_TRIG_CNTL                          0x0950
 #define CAP1_TRIG_CNTL                          0x09c0
+#define SURFACE_CNTL                            0x0b00
 
 #define RBBM_STATUS                             0x0e40
 
@@ -500,5 +501,9 @@
 
 /* used by ATI bug fix for hardware ROM */
 #define RAGE128_MPP_TB_CONFIG                   0x01c0
+
+/* SURFACE_CNTL bits */
+#define NONSURF_AP0_SWP_32BPP                   0x00200000
+#define NONSURF_AP1_SWP_32BPP                   0x00800000
 
 #endif /* ATI_REGS_H */

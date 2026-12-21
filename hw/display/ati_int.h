@@ -96,6 +96,7 @@ typedef struct ATIVGARegs {
     uint16_t default_sc_right;
     uint32_t default_tile;
     uint32_t mc_fb_location;
+    uint32_t surface_cntl;
 } ATIVGARegs;
 
 typedef struct ATIHostDataState {
@@ -126,6 +127,7 @@ struct ATIVGAState {
     MemoryRegion mm;
     ATIVGARegs regs;
     ATIHostDataState host_data;
+    bool fb_swapped;
 };
 
 const char *ati_reg_name(int num);
