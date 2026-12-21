@@ -357,6 +357,9 @@ static uint64_t ati_mm_read(void *opaque, hwaddr addr, unsigned int size)
     case CNFG_MEMSIZE:
         val = s->vga.vram_size;
         break;
+    case MC_FB_LOCATION:
+        val = s->regs.mc_fb_location;
+        break;
     case CONFIG_APER_0_BASE:
     case CONFIG_APER_1_BASE:
         val = pci_default_read_config(&s->dev,
@@ -721,6 +724,9 @@ static void ati_mm_write(void *opaque, hwaddr addr,
         break;
     case CNFG_CNTL:
         s->regs.config_cntl = data;
+        break;
+    case MC_FB_LOCATION:
+        s->regs.mc_fb_location = data;
         break;
     case CRTC_H_TOTAL_DISP:
         s->regs.crtc_h_total_disp = data & 0x07ff07ff;
@@ -1087,6 +1093,18 @@ static void ati_mm_aper_write(void *opaque, hwaddr addr, uint64_t data,
     ati_mm_write(opaque, reg, ati_mm_swap(s, data, size), size);
 }
 
+/* The VRAM offset of an address in the chip's memory space */
+uint32_t ati_vram_offset(const ATIVGAState *s, uint32_t addr)
+{
+    uint32_t start = (s->regs.mc_fb_location & 0xffff) << 16;
+    uint32_t end = (s->regs.mc_fb_location & 0xffff0000) | 0xffff;
+
+    if (s->regs.mc_fb_location && addr >= start && addr <= end) {
+        return addr - start;
+    }
+    return addr;
+}
+
 static const MemoryRegionOps ati_mm_ops = {
     .read = ati_mm_aper_read,
     .write = ati_mm_aper_write,
@@ -1206,6 +1224,8 @@ static void ati_vga_reset(DeviceState *dev)
     s->host_data.next = 0;
     s->host_data.row = 0;
     s->host_data.col = 0;
+
+    s->regs.mc_fb_location = 0;
 }
 
 static void ati_vga_exit(PCIDevice *dev)
