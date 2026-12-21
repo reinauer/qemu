@@ -151,6 +151,9 @@ ati_mm_write(unsigned int size, uint64_t addr, const char *name, uint64_t val) "
 # ati_cp.c
 ati_cp_packet3(uint32_t op, uint32_t len) "opcode 0x%02x, %u dwords"
 
+# ati_3d.c
+ati_3d_draw(uint32_t prim, uint32_t nv, uint32_t vtx_fmt, uint32_t pp_cntl) "prim %u, %u vertices, format 0x%x, PP_CNTL 0x%x"
+
 # artist.c
 artist_reg_read(unsigned int size, uint64_t addr, const char *name, uint64_t val) "%u 0x%"PRIx64 "%s -> 0x%08"PRIx64
 artist_reg_write(unsigned int size, uint64_t addr, const char *name, uint64_t val) "%u 0x%"PRIx64 "%s <- 0x%08"PRIx64

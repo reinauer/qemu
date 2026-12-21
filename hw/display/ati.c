@@ -363,6 +363,12 @@ static uint64_t ati_mm_read(void *opaque, hwaddr addr, unsigned int size)
     case SURFACE_CNTL:
         val = s->regs.surface_cntl;
         break;
+    case R3D_REGS_START ... R3D_REGS_END - 1:
+        val = s->regs.r3d[(addr - R3D_REGS_START) >> 2];
+        break;
+    case RE_TOP_LEFT:
+        val = s->regs.re_top_left;
+        break;
     case CONFIG_APER_0_BASE:
     case CONFIG_APER_1_BASE:
         val = pci_default_read_config(&s->dev,
@@ -750,6 +756,14 @@ static void ati_mm_write(void *opaque, hwaddr addr,
         if (size == 4) {
             ati_cp_fifo_write(s, data);
         }
+        break;
+    case R3D_REGS_START ... R3D_REGS_END - 1:
+        if (size == 4) {
+            s->regs.r3d[(addr - R3D_REGS_START) >> 2] = data;
+        }
+        break;
+    case RE_TOP_LEFT:
+        s->regs.re_top_left = data;
         break;
     case CRTC_H_TOTAL_DISP:
         s->regs.crtc_h_total_disp = data & 0x07ff07ff;

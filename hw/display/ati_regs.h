@@ -284,6 +284,30 @@
 #define SC_TOP_LEFT_C                           0x1c88
 #define SC_BOTTOM_RIGHT_C                       0x1c8c
 
+/* Radeon 3D engine */
+#define R3D_REGS_START                          0x1c00
+#define R3D_REGS_END                            0x1e00
+#define PP_MISC                                 0x1c14
+#define RE_SOLID_COLOR                          0x1c1c
+#define RB3D_BLENDCNTL                          0x1c20
+#define PP_CNTL                                 0x1c38
+#define RB3D_CNTL                               0x1c3c
+#define RB3D_COLOROFFSET                        0x1c40
+#define RE_WIDTH_HEIGHT                         0x1c44
+#define RB3D_COLORPITCH                         0x1c48
+#define PP_TXFILTER_0                           0x1c54
+#define PP_TXFORMAT_0                           0x1c58
+#define PP_TXOFFSET_0                           0x1c5c
+#define PP_TXCBLEND_0                           0x1c60
+#define PP_TXABLEND_0                           0x1c64
+#define PP_TFACTOR_0                            0x1c68
+#define PP_TEX_UNIT_STRIDE                      0x18
+#define PP_TEX_SIZE_0                           0x1d04
+#define PP_TXPITCH_0                            0x1d08
+#define PP_TEX_SIZE_STRIDE                      0x08
+#define RB3D_PLANEMASK                          0x1d84
+#define RE_TOP_LEFT                             0x26c0
+
 #define CLR_CMP_MASK_3D                         0x1A28
 #define MISC_3D_STATE_CNTL_REG                  0x1CA0
 #define MC_SRC1_CNTL                            0x19D8
@@ -520,5 +544,29 @@
 #define CP_PACKET3_SET_SCISSORS                 0x1e
 #define CP_PACKET3_WAIT_FOR_IDLE                0x26
 #define CP_PACKET3_3D_DRAW_IMMD                 0x29
+
+/* PP_CNTL bits */
+#define PP_TEX_0_ENABLE                         0x00000010
+#define PP_TEX_BLEND_0_ENABLE                   0x00001000
+
+/* RB3D_CNTL bits */
+#define RB3D_ALPHA_BLEND_ENABLE                 0x00000001
+#define RB3D_PLANE_MASK_ENABLE                  0x00000002
+#define RB3D_COLORFORMAT(x)                     (((x) >> 10) & 0xf)
+#define RB3D_COLORFORMAT_ARGB8888               6
+
+/* PP_TXFORMAT bits */
+#define TXFORMAT_FORMAT(x)                      ((x) & 0x1f)
+#define TXFORMAT_I8                             0
+#define TXFORMAT_AI88                           1
+#define TXFORMAT_RGB332                         2
+#define TXFORMAT_ARGB1555                       3
+#define TXFORMAT_RGB565                         4
+#define TXFORMAT_ARGB4444                       5
+#define TXFORMAT_ARGB8888                       6
+#define TXFORMAT_ALPHA_IN_MAP                   0x00000040
+#define TXFORMAT_NON_POWER2                     0x00000080
+#define TXFORMAT_WIDTH_LOG2(x)                  (((x) >> 8) & 0xf)
+#define TXFORMAT_HEIGHT_LOG2(x)                 (((x) >> 12) & 0xf)
 
 #endif /* ATI_REGS_H */

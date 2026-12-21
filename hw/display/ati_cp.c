@@ -77,6 +77,9 @@ static void ati_cp_packet3(ATIVGAState *s)
             ati_reg_write(s, SC_BOTTOM_RIGHT, cp->data[1]);
         }
         break;
+    case CP_PACKET3_3D_DRAW_IMMD:
+        ati_3d_draw_immd(s, cp->data, cp->len);
+        break;
     default:
         qemu_log_mask(LOG_UNIMP, "ati_cp: packet 3 opcode 0x%02x\n",
                       (cp->header >> 8) & 0xff);

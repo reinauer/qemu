@@ -15,6 +15,7 @@
 #include "hw/i2c/bitbang_i2c.h"
 #include "hw/display/i2c-ddc.h"
 #include "vga_int.h"
+#include "ati_regs.h"
 #include "qom/object.h"
 
 /*#define DEBUG_ATI*/
@@ -98,6 +99,8 @@ typedef struct ATIVGARegs {
     uint32_t default_tile;
     uint32_t mc_fb_location;
     uint32_t surface_cntl;
+    uint32_t r3d[(R3D_REGS_END - R3D_REGS_START) / 4];
+    uint32_t re_top_left;
 } ATIVGARegs;
 
 /* A command packet that the CP is receiving through its PIO FIFO */
@@ -153,5 +156,7 @@ void ati_host_data_finish(ATIVGAState *s);
 
 void ati_cp_reset(ATIVGAState *s);
 void ati_cp_fifo_write(ATIVGAState *s, uint32_t data);
+
+void ati_3d_draw_immd(ATIVGAState *s, const uint32_t *pkt, unsigned int len);
 
 #endif /* ATI_INT_H */
