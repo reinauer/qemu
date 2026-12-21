@@ -272,6 +272,7 @@ static void pci_unin_agp_init(Object *obj)
     sysbus_init_mmio(sbd, &h->data_mem);
     sysbus_init_mmio(sbd, &s->pci_hole);
     sysbus_init_mmio(sbd, &s->pci_hole_high);
+    sysbus_init_mmio(sbd, &s->pci_io);
 
     qdev_init_gpio_out(DEVICE(obj), s->irqs, ARRAY_SIZE(s->irqs));
     qdev_init_gpio_out_named(DEVICE(obj), s->slot_irqs, "slot-irq",

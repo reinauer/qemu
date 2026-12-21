@@ -451,6 +451,8 @@ static void ppc_core99_init(MachineState *machine)
         sysbus_mmio_map(s, 1, 0xf0c00000);
         sysbus_mmio_map(s, 2, 0xf1000000);
         sysbus_mmio_map(s, 3, 0x90000000);
+        /* 8 MB of I/O space below the bridge's registers */
+        sysbus_mmio_map(s, 4, 0xf0000000);
 
         /* Uninorth internal bus */
         uninorth_internal_dev = qdev_new(
