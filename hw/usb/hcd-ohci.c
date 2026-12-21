@@ -1223,11 +1223,13 @@ static int ohci_service_ed_list(OHCIState *ohci, uint32_t head)
                 }
             }
 
-            if (ed_cnt++ > ED_LINK_LIMIT) {
-                qemu_log_mask(LOG_GUEST_ERROR,
-                              "ohci: Too many endpoint descriptors in loop\n");
-                ohci_die(ohci);
-                return 0;
+            /*
+             * Like the hardware, which only moves what fits in a frame,
+             * leave the rest of a long queue for the next frames.  This
+             * also bounds the work a looping TD list costs per frame.
+             */
+            if (++ed_cnt >= ED_LINK_LIMIT) {
+                break;
             }
         }
 
