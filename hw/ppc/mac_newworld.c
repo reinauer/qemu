@@ -513,7 +513,12 @@ static void ppc_core99_init(MachineState *machine)
     }
 
     if (machine->usb) {
-        pci_create_simple(pci_bus, -1, "pci-ohci");
+        /*
+         * The Mac mini's Boot ROM looks for USB controllers only at devices
+         * 0x18 to 0x1b; at 0x1a an OHCI raises the interrupt it expects.
+         */
+        pci_create_simple(pci_bus, core99_machine->apple_rom ?
+                          PCI_DEVFN(0x1a, 0) : -1, "pci-ohci");
 
         /* U3 needs to use USB for input because Linux doesn't support via-cuda
         on PPC64 */
