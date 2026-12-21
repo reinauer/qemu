@@ -616,14 +616,14 @@ static void ppc_core99_init(MachineState *machine)
     if (core99_machine->apple_rom && uninorth_agp_dev) {
         /*
          * The Mac mini's Radeon 9200 sits in the AGP slot, device 0x10,
-         * the only place its Boot ROM looks for graphics.  The closest
-         * card QEMU has is the Radeon 7000.
+         * the only place its Boot ROM looks for graphics.  The Boot ROM
+         * has a driver for it and shows its console there.
          */
         if (vga_interface_type != VGA_NONE) {
             PCIBus *agp_bus = PCI_HOST_BRIDGE(uninorth_agp_dev)->bus;
             PCIDevice *vga = pci_new(PCI_DEVFN(0x10, 0), "ati-vga");
 
-            qdev_prop_set_string(DEVICE(vga), "model", "rv100");
+            qdev_prop_set_string(DEVICE(vga), "model", "rv280");
             qdev_prop_set_string(DEVICE(vga), "romfile", "");
             pci_realize_and_unref(vga, agp_bus, &error_fatal);
             vga_interface_created = true;
