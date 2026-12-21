@@ -44,6 +44,7 @@ static const struct {
 } ati_model_aliases[] = {
     { "rage128p", PCI_DEVICE_ID_ATI_RAGE128_PF },
     { "rv100", PCI_DEVICE_ID_ATI_RADEON_QY },
+    { "rv280", PCI_DEVICE_ID_ATI_RADEON_YB },
 };
 
 enum { VGA_MODE, EXT_MODE };
@@ -871,7 +872,7 @@ static void ati_mm_write(void *opaque, hwaddr addr,
         }
         break;
     case DST_TILE:
-        if (s->dev_id == PCI_DEVICE_ID_ATI_RADEON_QY) {
+        if (s->dev_id != PCI_DEVICE_ID_ATI_RAGE128_PF) {
             s->regs.dst_tile = data & 3;
         }
         break;
@@ -1185,14 +1186,15 @@ static void ati_vga_realize(PCIDevice *dev, Error **errp)
         }
     }
     if (s->dev_id != PCI_DEVICE_ID_ATI_RAGE128_PF &&
-        s->dev_id != PCI_DEVICE_ID_ATI_RADEON_QY) {
+        s->dev_id != PCI_DEVICE_ID_ATI_RADEON_QY &&
+        s->dev_id != PCI_DEVICE_ID_ATI_RADEON_YB) {
         error_setg(errp, "Unknown ATI VGA device id, "
-                   "only 0x5046 and 0x5159 are supported");
+                   "only 0x5046, 0x5159 and 0x5962 are supported");
         return;
     }
     pci_set_word(dev->config + PCI_DEVICE_ID, s->dev_id);
 
-    if (s->dev_id == PCI_DEVICE_ID_ATI_RADEON_QY &&
+    if (s->dev_id != PCI_DEVICE_ID_ATI_RAGE128_PF &&
         s->vga.vram_size_mb < 16) {
         warn_report("Too small video memory for device id");
         s->vga.vram_size_mb = 16;
