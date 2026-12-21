@@ -164,5 +164,6 @@ void ati_cp_reset(ATIVGAState *s);
 void ati_cp_fifo_write(ATIVGAState *s, uint32_t data);
 
 void ati_3d_draw_immd(ATIVGAState *s, const uint32_t *pkt, unsigned int len);
+void ati_3d_draw_immd_2(ATIVGAState *s, const uint32_t *pkt, unsigned int len);
 
 #endif /* ATI_INT_H */

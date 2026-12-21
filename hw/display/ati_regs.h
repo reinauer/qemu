@@ -570,6 +570,7 @@
 #define CP_PACKET3_SET_SCISSORS                 0x1e
 #define CP_PACKET3_WAIT_FOR_IDLE                0x26
 #define CP_PACKET3_3D_DRAW_IMMD                 0x29
+#define CP_PACKET3_3D_DRAW_IMMD_2               0x35
 
 /* PP_CNTL bits */
 #define PP_TEX_0_ENABLE                         0x00000010
