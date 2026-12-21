@@ -23,6 +23,7 @@ static struct ati_regdesc ati_reg_names[] = {
     {"GPIO_VGA_DDC", 0x0060},
     {"GPIO_DVI_DDC", 0x0064},
     {"GPIO_MONID", 0x0068},
+    {"GPIO_CRT2_DDC", 0x006c},
     {"I2C_CNTL_1", 0x0094},
     {"AMCGPIO_MASK_MIR", 0x009c},
     {"AMCGPIO_A_MIR", 0x00a0},

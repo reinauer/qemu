@@ -341,6 +341,10 @@ static uint64_t ati_mm_read(void *opaque, hwaddr addr, unsigned int size)
         val = ati_reg_read_offs(s->regs.gpio_monid,
                                 addr - GPIO_MONID, size);
         break;
+    case GPIO_CRT2_DDC ... GPIO_CRT2_DDC + 3:
+        val = ati_reg_read_offs(s->regs.gpio_crt2_ddc,
+                                addr - GPIO_CRT2_DDC, size);
+        break;
     case PALETTE_INDEX:
         /* FIXME unaligned access */
         val = vga_ioport_read(&s->vga, VGA_PEL_IR) << 16;
@@ -702,6 +706,19 @@ static void ati_mm_write(void *opaque, hwaddr addr,
                 ((addr <= GPIO_MONID + 2 && addr + size > GPIO_MONID + 2) ||
                  (addr == GPIO_MONID && (s->regs.gpio_monid & 0x60000)))) {
                 s->regs.gpio_monid = ati_i2c(&s->bbi2c, s->regs.gpio_monid, 1);
+            }
+        }
+        break;
+    case GPIO_CRT2_DDC ... GPIO_CRT2_DDC + 3:
+        if (s->dev_id != PCI_DEVICE_ID_ATI_RAGE128_PF) {
+            ati_reg_write_offs(&s->regs.gpio_crt2_ddc,
+                               addr - GPIO_CRT2_DDC, data, size);
+            if ((addr <= GPIO_CRT2_DDC + 2 &&
+                 addr + size > GPIO_CRT2_DDC + 2) ||
+                (addr == GPIO_CRT2_DDC &&
+                 (s->regs.gpio_crt2_ddc & 0x30000))) {
+                s->regs.gpio_crt2_ddc = ati_i2c(&s->bbi2c,
+                                                s->regs.gpio_crt2_ddc, 0);
             }
         }
         break;
