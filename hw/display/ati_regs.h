@@ -309,6 +309,31 @@
 #define RB3D_PLANEMASK                          0x1d84
 #define RE_TOP_LEFT                             0x26c0
 
+/* R200 3D engine: its setup and pixel pipe registers */
+#define R200_SE_REGS_START                      0x2080
+#define R200_SE_REGS_END                        0x20c0
+#define R200_SE_VAP_CNTL                        0x2080
+#define R200_SE_VTX_FMT_0                       0x2088
+#define R200_SE_VTX_FMT_1                       0x208c
+#define R200_SE_VTE_CNTL                        0x20b0
+#define R200_PP_REGS_START                      0x2c00
+#define R200_PP_REGS_END                        0x3000
+#define R200_PP_TXFILTER_0                      0x2c00
+#define R200_PP_TXFORMAT_0                      0x2c04
+#define R200_PP_TXFORMAT_X_0                    0x2c08
+#define R200_PP_TXSIZE_0                        0x2c0c
+#define R200_PP_TXPITCH_0                       0x2c10
+#define R200_PP_TEX_UNIT_STRIDE                 0x20
+#define R200_PP_CNTL                            0x2cc0 /* PP_CNTL's enables */
+#define R200_PP_TXOFFSET_0                      0x2d00
+#define R200_PP_TXOFFSET_STRIDE                 0x18
+#define R200_PP_TFACTOR_0                       0x2ee0
+#define R200_PP_TXCBLEND_0                      0x2f00
+#define R200_PP_TXCBLEND2_0                     0x2f04
+#define R200_PP_TXABLEND_0                      0x2f08
+#define R200_PP_TXABLEND2_0                     0x2f0c
+#define R200_PP_TEX_STAGE_STRIDE                0x10
+
 #define CLR_CMP_MASK_3D                         0x1A28
 #define MISC_3D_STATE_CNTL_REG                  0x1CA0
 #define MC_SRC1_CNTL                            0x19D8

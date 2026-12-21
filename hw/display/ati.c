@@ -374,6 +374,12 @@ static uint64_t ati_mm_read(void *opaque, hwaddr addr, unsigned int size)
     case RE_TOP_LEFT:
         val = s->regs.re_top_left;
         break;
+    case R200_SE_REGS_START ... R200_SE_REGS_END - 1:
+        val = s->regs.r200_se[(addr - R200_SE_REGS_START) >> 2];
+        break;
+    case R200_PP_REGS_START ... R200_PP_REGS_END - 1:
+        val = s->regs.r200_pp[(addr - R200_PP_REGS_START) >> 2];
+        break;
     case CONFIG_APER_0_BASE:
         val = pci_default_read_config(&s->dev,
                                       PCI_BASE_ADDRESS_0, size) & 0xfffffff0;
@@ -788,6 +794,16 @@ static void ati_mm_write(void *opaque, hwaddr addr,
         break;
     case RE_TOP_LEFT:
         s->regs.re_top_left = data;
+        break;
+    case R200_SE_REGS_START ... R200_SE_REGS_END - 1:
+        if (size == 4) {
+            s->regs.r200_se[(addr - R200_SE_REGS_START) >> 2] = data;
+        }
+        break;
+    case R200_PP_REGS_START ... R200_PP_REGS_END - 1:
+        if (size == 4) {
+            s->regs.r200_pp[(addr - R200_PP_REGS_START) >> 2] = data;
+        }
         break;
     case CRTC_H_TOTAL_DISP:
         s->regs.crtc_h_total_disp = data & 0x07ff07ff;

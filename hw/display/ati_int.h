@@ -104,6 +104,8 @@ typedef struct ATIVGARegs {
     uint32_t surface_cntl;
     uint32_t r3d[(R3D_REGS_END - R3D_REGS_START) / 4];
     uint32_t re_top_left;
+    uint32_t r200_se[(R200_SE_REGS_END - R200_SE_REGS_START) / 4];
+    uint32_t r200_pp[(R200_PP_REGS_END - R200_PP_REGS_START) / 4];
 } ATIVGARegs;
 
 /* A command packet that the CP is receiving through its PIO FIFO */
