@@ -1051,6 +1051,12 @@ struct ArchCPU {
      */
     uint32_t psci_conduit;
 
+    /*
+     * Without EL3 and without the SMC PSCI conduit, SMC returns the SMCCC
+     * NOT_SUPPORTED value instead of taking an UNDEF exception.
+     */
+    bool smc_not_supported;
+
     /* For v8M, initial value of the Secure VTOR */
     uint32_t init_svtor;
     /* For v8M, initial value of the Non-secure VTOR */

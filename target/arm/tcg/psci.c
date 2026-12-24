@@ -45,7 +45,8 @@ bool arm_is_psci_call(ARMCPU *cpu, int excp_type)
         break;
     case EXCP_SMC:
         if (cpu->psci_conduit != QEMU_PSCI_CONDUIT_SMC) {
-            return false;
+            return cpu->smc_not_supported &&
+                   !arm_feature(&cpu->env, ARM_FEATURE_EL3);
         }
         break;
     default:
@@ -71,6 +72,13 @@ void arm_handle_psci_call(ARMCPU *cpu)
     uint64_t entry;
     int32_t ret = 0;
     int i;
+
+    if (CPU(cpu)->exception_index == EXCP_SMC &&
+        cpu->psci_conduit != QEMU_PSCI_CONDUIT_SMC) {
+        /* Not our conduit, see x-smc-not-supported */
+        ret = QEMU_PSCI_RET_NOT_SUPPORTED;
+        goto err;
+    }
 
     for (i = 0; i < 4; i++) {
         /*

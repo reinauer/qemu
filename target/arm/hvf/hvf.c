@@ -2533,6 +2533,10 @@ static int hvf_handle_exception(CPUState *cpu, hv_vcpu_exit_exception_t *excp)
                 /* SMCCC 1.3 section 5.2 says every unknown SMCCC call returns -1 */
                 env->xregs[0] = -1;
             }
+        } else if (arm_cpu->smc_not_supported) {
+            trace_hvf_unknown_smc(env->xregs[0]);
+            advance_pc = true;
+            env->xregs[0] = -1;
         } else {
             trace_hvf_unknown_smc(env->xregs[0]);
             hvf_raise_exception(cpu, EXCP_UDEF, syn_uncategorized(), 1);
