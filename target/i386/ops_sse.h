@@ -2340,21 +2340,41 @@ void glue(HELPER(vpmaskmovq_st), SUFFIX)(CPUX86State *env,
     }
 }
 
-void glue(HELPER(vpmaskmovd), SUFFIX)(CPUX86State *env, Reg *d, Reg *v, Reg *s)
+/*
+ * Elements that the mask does not select must not be accessed, because they
+ * must not fault.  Write the destination only after all loads succeeded.
+ */
+void glue(HELPER(vpmaskmovd), SUFFIX)(CPUX86State *env,
+                                     Reg *d, Reg *v, target_ulong a0)
 {
+    uint32_t val[2 << SHIFT];
     int i;
 
     for (i = 0; i < (2 << SHIFT); i++) {
-        d->L(i) = (v->L(i) >> 31) ? s->L(i) : 0;
+        val[i] = 0;
+        if (v->L(i) >> 31) {
+            val[i] = cpu_ldl_le_data_ra(env, a0 + i * 4, GETPC());
+        }
+    }
+    for (i = 0; i < (2 << SHIFT); i++) {
+        d->L(i) = val[i];
     }
 }
 
-void glue(HELPER(vpmaskmovq), SUFFIX)(CPUX86State *env, Reg *d, Reg *v, Reg *s)
+void glue(HELPER(vpmaskmovq), SUFFIX)(CPUX86State *env,
+                                     Reg *d, Reg *v, target_ulong a0)
 {
+    uint64_t val[1 << SHIFT];
     int i;
 
     for (i = 0; i < (1 << SHIFT); i++) {
-        d->Q(i) = (v->Q(i) >> 63) ? s->Q(i) : 0;
+        val[i] = 0;
+        if (v->Q(i) >> 63) {
+            val[i] = cpu_ldq_le_data_ra(env, a0 + i * 8, GETPC());
+        }
+    }
+    for (i = 0; i < (1 << SHIFT); i++) {
+        d->Q(i) = val[i];
     }
 }
 
