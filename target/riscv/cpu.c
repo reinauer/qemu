@@ -3612,6 +3612,27 @@ static const TypeInfo riscv_cpu_type_infos[] = {
         .misa_mxl_max = MXL_RV64,
     ),
 
+    /* JH7110 U74-MC. QEMU requires priv 1.12 for Zba and Zbb. */
+    DEFINE_RISCV_CPU(TYPE_RISCV_CPU_SIFIVE_S7, TYPE_RISCV_CPU_SIFIVE_E,
+        .misa_mxl_max = MXL_RV64,
+        .priv_spec = PRIV_VERSION_1_12_0,
+        .cfg.ext_zba = true,
+        .cfg.ext_zbb = true,
+        .cfg.mvendorid = 0x489,
+        .cfg.marchid = 0x8000000000000007,
+        .cfg.mimpid = 0x4210427,
+    ),
+
+    DEFINE_RISCV_CPU(TYPE_RISCV_CPU_SIFIVE_U74, TYPE_RISCV_CPU_SIFIVE_U,
+        .misa_mxl_max = MXL_RV64,
+        .priv_spec = PRIV_VERSION_1_12_0,
+        .cfg.ext_zba = true,
+        .cfg.ext_zbb = true,
+        .cfg.mvendorid = 0x489,
+        .cfg.marchid = 0x8000000000000007,
+        .cfg.mimpid = 0x4210427,
+    ),
+
     DEFINE_RISCV_CPU(TYPE_RISCV_CPU_SHAKTI_C, TYPE_RISCV_CPU_SIFIVE_U,
         .misa_mxl_max = MXL_RV64,
     ),
