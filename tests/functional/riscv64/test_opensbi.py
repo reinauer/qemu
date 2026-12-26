@@ -28,6 +28,16 @@ class RiscvOpenSBI(QemuSystemTest):
         self.set_machine('sifive_u')
         self.boot_opensbi()
 
+    def test_riscv_visionfive2(self):
+        self.set_machine('visionfive2')
+        self.vm.add_args('-m', '2G')
+        self.vm.set_console()
+        self.vm.launch()
+        wait_for_console_pattern(self, 'StarFive VisionFive 2')
+        wait_for_console_pattern(self, 'aclint-mtimer @ 4000000Hz')
+        wait_for_console_pattern(self, '1*,2*,3*,4*')
+        wait_for_console_pattern(self, 'Boot HART MEDELEG')
+
     def test_riscv_tt_atlantis(self):
         self.set_machine('tt-atlantis')
         self.boot_opensbi()

@@ -76,6 +76,7 @@ undocumented; you can get a complete list by running
    riscv/sifive_u
    riscv/tt_atlantis
    riscv/virt
+   riscv/visionfive2
    riscv/xiangshan-kunminghu
 
 RISC-V CPU firmware

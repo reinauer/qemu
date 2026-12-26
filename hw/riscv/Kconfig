@@ -156,6 +156,19 @@ config TENSTORRENT
     select DS1338
     select TMP105
 
+config VISIONFIVE2
+    bool
+    default y
+    depends on RISCV64 && TCG
+    imply PCI_DEVICES
+    select CPU_CLUSTER
+    select DEVICE_TREE
+    select PCI_EXPRESS_GENERIC_BRIDGE
+    select RISCV_ACLINT
+    select SERIAL_MM
+    select SIFIVE_PLIC
+    select SIFIVE_TEST
+
 config XIANGSHAN_KUNMINGHU
     bool
     default y
