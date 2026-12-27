@@ -40,7 +40,7 @@ Hardware model
 * The CLINT uses a 4 MHz timebase. The PLIC provides nine contexts.
 * UART0 at ``0x10000000`` has 32-bit registers spaced four bytes apart
   and a 24 MHz input clock. It implements the 16550 interface.
-* DRAM starts at ``0x40000000`` and is also visible at ``0x240000000``.
+* DRAM starts at ``0x40000000`` and is also visible at ``0x440000000``.
   The two mappings share storage. Cache maintenance is not simulated.
 * PCIe port 0 presents a preconfigured generic ECAM host at
   ``0x940000000`` with buses 0 to 15, memory windows at ``0x30000000``

@@ -40,7 +40,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(VisionFive2State, VISIONFIVE2_MACHINE)
 #define VF2_PLIC        0x0c000000
 #define VF2_ROM         0x2a000000
 #define VF2_DRAM        0x40000000
-#define VF2_DRAM_ALIAS  0x240000000ULL
+#define VF2_DRAM_ALIAS  0x440000000ULL
 
 static const MemMapEntry uart0 = { 0x10000000, 64 * KiB };
 static const MemMapEntry ecam = { 0x940000000ULL, 16 * MiB };
