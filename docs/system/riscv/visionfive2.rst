@@ -45,9 +45,17 @@ Hardware model
 * PCIe port 0 presents a preconfigured generic ECAM host at
   ``0x940000000`` with buses 0 to 15, memory windows at ``0x30000000``
   and ``0x900000000``, and shared INTx on PLIC input 56.
+* HDMI shows the primary plane of the first output of the DC8200 display
+  controller. There is a picture only after software has set up the clocks,
+  resets, power domain, pins, supplies of the AXP15060 on I2C bus 5, HDMI PHY
+  and timing. ``-d guest_errors`` tells what is missing.
+  Change the monitor with ``-global jh7110-display.xres=1920``, ``yres``,
+  or ``connected=off``. The device tree marks the display as disabled,
+  because the rest of the clock controllers is not implemented.
 * OpenSBI reset and shutdown use a QEMU test device at ``0x100000``.
 
-The model omits the vendor boot ROM, DDR training, clocks and pin
-control, PMIC, flash, SD/eMMC, Ethernet and graphics. PCIe link
+The model omits the vendor boot ROM, DDR training, flash, SD/eMMC,
+Ethernet, GPU, MIPI and HDMI audio. Clocks, pin control and the PMIC
+affect only the display. PCIe link
 training, PLDA registers, MSI and the second PCIe port are absent.
 Use the generated device tree to describe the emulated devices.

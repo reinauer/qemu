@@ -63,6 +63,12 @@ config VMWARE_VGA
     depends on PCI
     select VGA
 
+config JH7110_DISPLAY
+    bool
+    select AXP15060_PMU
+    select EDID
+    select FRAMEBUFFER
+
 config BOCHS_DISPLAY
     bool
     default y if PCI_DEVICES

@@ -17,9 +17,13 @@
 #include "hw/core/boards.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/cpu/cluster.h"
+#include "hw/display/jh7110_display.h"
+#include "hw/i2c/designware_i2c.h"
 #include "hw/intc/riscv_aclint.h"
 #include "hw/intc/sifive_plic.h"
+#include "hw/misc/axp15060.h"
 #include "hw/misc/sifive_test.h"
+#include "hw/misc/unimp.h"
 #include "hw/pci-host/gpex.h"
 #include "hw/riscv/boot.h"
 #include "hw/riscv/fdt-common.h"
@@ -31,16 +35,30 @@ OBJECT_DECLARE_SIMPLE_TYPE(VisionFive2State, VISIONFIVE2_MACHINE)
 #define VF2_TIMEBASE    4000000
 #define VF2_UART_CLK    24000000
 #define VF2_UART_IRQ    32
+#define VF2_I2C5_IRQ    50
 #define VF2_PCIE_IRQ    56
 #define VF2_PLIC_NDEV   136
 
 #define VF2_TEST        0x00100000  /* QEMU shutdown and reset */
 #define VF2_CLINT       0x02000000
+#define VF2_CCACHE      0x02010000
 #define VF2_LIM         0x08000000
 #define VF2_PLIC        0x0c000000
+#define VF2_I2C5        0x12050000
 #define VF2_ROM         0x2a000000
 #define VF2_DRAM        0x40000000
 #define VF2_DRAM_ALIAS  0x440000000ULL
+
+#define VF2_PMIC_ADDR   0x36
+
+static const hwaddr display_regions[JH7110_DISPLAY_NUM_REGIONS] = {
+    [JH7110_DISPLAY_SYSCRG] = 0x13020000,
+    [JH7110_DISPLAY_SYSGPIO] = 0x13040000,
+    [JH7110_DISPLAY_PMU] = 0x17030000,
+    [JH7110_DISPLAY_DC8200] = 0x29400000,
+    [JH7110_DISPLAY_HDMI] = 0x29590000,
+    [JH7110_DISPLAY_VOUTCRG] = 0x295c0000,
+};
 
 static const MemMapEntry uart0 = { 0x10000000, 64 * KiB };
 static const MemMapEntry ecam = { 0x940000000ULL, 16 * MiB };
@@ -116,6 +134,60 @@ static void vf2_pcie_fdt(void *fdt, uint32_t plic)
     qemu_fdt_setprop_cells(fdt, name, "interrupt-map-mask", 0, 0, 0, 0);
     qemu_fdt_setprop_cells(fdt, name, "interrupt-map",
                            0, 0, 0, 0, plic, VF2_PCIE_IRQ);
+}
+
+/*
+ * The display output, with the parts of the chip and the power management
+ * chip that it depends on.
+ */
+static void vf2_create_display(DeviceState *plic)
+{
+    DeviceState *i2c, *display;
+    I2CSlave *pmic;
+
+    i2c = sysbus_create_simple(TYPE_DESIGNWARE_I2C, VF2_I2C5,
+                               qdev_get_gpio_in(plic, VF2_I2C5_IRQ));
+    pmic = i2c_slave_create_simple(DESIGNWARE_I2C(i2c)->bus, TYPE_AXP15060,
+                                   VF2_PMIC_ADDR);
+
+    display = qdev_new(TYPE_JH7110_DISPLAY);
+    object_property_set_link(OBJECT(display), "pmic", OBJECT(pmic),
+                             &error_abort);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(display), &error_fatal);
+    for (int i = 0; i < JH7110_DISPLAY_NUM_REGIONS; i++) {
+        sysbus_mmio_map(SYS_BUS_DEVICE(display), i, display_regions[i]);
+    }
+}
+
+/*
+ * The nodes tell firmware that the display is there. An operating system
+ * would also need the clock and reset controllers, so they are disabled.
+ */
+static void vf2_display_fdt(void *fdt)
+{
+    static const struct {
+        const char *name;
+        const char *compatible;
+        unsigned int region;
+        uint64_t size;
+    } nodes[] = {
+        { "hdmi", "starfive,jh7110-inno-hdmi", JH7110_DISPLAY_HDMI, 0x4000 },
+        { "display", "starfive,jh7110-dc8200", JH7110_DISPLAY_DC8200, 0x2900 },
+        { "power-controller", "starfive,jh7110-pmu", JH7110_DISPLAY_PMU,
+          0x10000 },
+    };
+
+    for (int i = 0; i < ARRAY_SIZE(nodes); i++) {
+        hwaddr base = display_regions[nodes[i].region];
+        g_autofree char *name = g_strdup_printf("/soc/%s@%" HWADDR_PRIx,
+                                                nodes[i].name, base);
+
+        qemu_fdt_add_subnode(fdt, name);
+        qemu_fdt_setprop_string(fdt, name, "compatible", nodes[i].compatible);
+        qemu_fdt_setprop_sized_cells(fdt, name, "reg", 2, base,
+                                     2, nodes[i].size);
+        qemu_fdt_setprop_string(fdt, name, "status", "disabled");
+    }
 }
 
 static void vf2_create_harts(VisionFive2State *s, unsigned int cluster,
@@ -196,6 +268,7 @@ static void vf2_create_fdt(MachineState *ms)
     riscv_create_fdt_plic(fdt, VF2_PLIC, 64 * MiB, plic, 1, 0,
                           contexts, sizeof(contexts), VF2_PLIC_NDEV, false, 0);
     vf2_pcie_fdt(fdt, plic);
+    vf2_display_fdt(fdt);
     riscv_create_fdt_uart(fdt, &uart0, VF2_UART_IRQ, AIA_TYPE_NONE, plic);
     qemu_fdt_setprop_cell(fdt, uart, "clock-frequency", VF2_UART_CLK);
     qemu_fdt_setprop_cell(fdt, uart, "reg-shift", 2);
@@ -268,7 +341,10 @@ static void vf2_init(MachineState *ms)
     serial_mm_init(mem, uart0.base, 2, qdev_get_gpio_in(plic, VF2_UART_IRQ),
                    VF2_UART_CLK / 16, serial_hd(0), DEVICE_LITTLE_ENDIAN);
     sifive_test_create(VF2_TEST);
+    /* Firmware flushes lines of the L2 cache, which is not simulated. */
+    create_unimplemented_device("jh7110.ccache", VF2_CCACHE, 16 * KiB);
     vf2_create_pcie(s, plic);
+    vf2_create_display(plic);
     vf2_boot(ms);
 }
 

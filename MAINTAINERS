@@ -1855,7 +1855,11 @@ F: tests/functional/riscv64/test_sifive_u.py
 StarFive VisionFive 2
 S: Orphan
 F: docs/system/riscv/visionfive2.rst
+F: hw/display/jh7110_display.c
+F: hw/misc/axp15060.c
 F: hw/riscv/visionfive2.c
+F: include/hw/display/jh7110_display.h
+F: include/hw/misc/axp15060.h
 F: tests/functional/riscv64/test_visionfive2.py
 
 Tenstorrent Machines
