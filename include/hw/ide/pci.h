@@ -40,6 +40,11 @@ typedef struct BMDMAState {
 } BMDMAState;
 
 #define TYPE_PCI_IDE "pci-ide"
+#define TYPE_CMD646_IDE "cmd646-ide"
+
+/* CMD646: interrupt bits of the channels, and other things */
+#define CMD646_MRDMODE       0x71
+#define   CMD646_MRDMODE_INTR 0x0c
 OBJECT_DECLARE_SIMPLE_TYPE(PCIIDEState, PCI_IDE)
 
 struct PCIIDEState {
