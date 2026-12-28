@@ -141,6 +141,8 @@ static void bmdma_write(void *opaque, hwaddr addr,
     case 1:
         pci_dev->config[MRDMODE] =
             (pci_dev->config[MRDMODE] & ~0x30) | (val & 0x30);
+        pci_dev->config[MRDMODE] &=
+            ~(val & (MRDMODE_INTR_CH0 | MRDMODE_INTR_CH1));
         cmd646_update_dma_interrupts(pci_dev);
         cmd646_update_irq(pci_dev);
         break;
@@ -182,11 +184,13 @@ static void bmdma_setup_bar(PCIIDEState *d)
 
 static void cmd646_update_irq(PCIDevice *pd)
 {
+    PCIIDEState *d = PCI_IDE(pd);
+    int pending = pd->config[MRDMODE] & d->intrq;
     int pci_level;
 
-    pci_level = ((pd->config[MRDMODE] & MRDMODE_INTR_CH0) &&
+    pci_level = ((pending & MRDMODE_INTR_CH0) &&
                  !(pd->config[MRDMODE] & MRDMODE_BLK_CH0)) ||
-        ((pd->config[MRDMODE] & MRDMODE_INTR_CH1) &&
+        ((pending & MRDMODE_INTR_CH1) &&
          !(pd->config[MRDMODE] & MRDMODE_BLK_CH1));
     pci_set_irq(pd, pci_level);
 }
@@ -199,10 +203,15 @@ static void cmd646_set_irq(void *opaque, int channel, int level)
     int irq_mask;
 
     irq_mask = MRDMODE_INTR_CH0 << channel;
+    /*
+     * The interrupt bits are latched: they stay set until the guest clears
+     * them, even if the drive has released its interrupt line.
+     */
     if (level) {
+        d->intrq |= irq_mask;
         pd->config[MRDMODE] |= irq_mask;
     } else {
-        pd->config[MRDMODE] &= ~irq_mask;
+        d->intrq &= ~irq_mask;
     }
     cmd646_update_dma_interrupts(pd);
     cmd646_update_irq(pd);
