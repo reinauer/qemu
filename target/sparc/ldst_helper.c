@@ -126,7 +126,7 @@ static uint64_t ultrasparc_tag_target(uint64_t tag_access_register)
 
 static void replace_tlb_entry(SparcTLBEntry *tlb,
                               uint64_t tlb_tag, uint64_t tlb_tte,
-                              CPUSPARCState *env)
+                              bool real, CPUSPARCState *env)
 {
     target_ulong mask, size, va, offset;
 
@@ -146,6 +146,7 @@ static void replace_tlb_entry(SparcTLBEntry *tlb,
 
     tlb->tag = tlb_tag;
     tlb->tte = tlb_tte;
+    tlb->real = real && TTE_IS_VALID(tlb_tte);
 }
 
 static void demap_tlb(SparcTLBEntry *tlb, target_ulong demap_addr,
@@ -156,6 +157,16 @@ static void demap_tlb(SparcTLBEntry *tlb, target_ulong demap_addr,
     uint64_t context;
 
     int is_demap_context = (demap_addr >> 6) & 1;
+    bool real = cpu_has_hypervisor(env1) && (demap_addr & TLB_UST1_IS_REAL_BIT);
+
+    if (cpu_has_hypervisor(env1) && (demap_addr & 0x80)) {
+        for (i = 0; i < 64; i++) {
+            if (!TTE_IS_LOCKED(tlb[i].tte)) {
+                replace_tlb_entry(&tlb[i], 0, 0, false, env1);
+            }
+        }
+        return;
+    }
 
     /* demap context */
     switch ((demap_addr >> 4) & 3) {
@@ -174,11 +185,10 @@ static void demap_tlb(SparcTLBEntry *tlb, target_ulong demap_addr,
     }
 
     for (i = 0; i < 64; i++) {
-        if (TTE_IS_VALID(tlb[i].tte)) {
-
+        if (TTE_IS_VALID(tlb[i].tte) && tlb[i].real == real) {
             if (is_demap_context) {
                 /* will remove non-global entries matching context value */
-                if (TTE_IS_GLOBAL(tlb[i].tte) ||
+                if (real || TTE_IS_GLOBAL(tlb[i].tte) ||
                     !tlb_compare_context(&tlb[i], context)) {
                     continue;
                 }
@@ -193,13 +203,13 @@ static void demap_tlb(SparcTLBEntry *tlb, target_ulong demap_addr,
                 }
 
                 /* entry should be global or matching context value */
-                if (!TTE_IS_GLOBAL(tlb[i].tte) &&
+                if (!real && !TTE_IS_GLOBAL(tlb[i].tte) &&
                     !tlb_compare_context(&tlb[i], context)) {
                     continue;
                 }
             }
 
-            replace_tlb_entry(&tlb[i], 0, 0, env1);
+            replace_tlb_entry(&tlb[i], 0, 0, false, env1);
 #ifdef DEBUG_MMU
             DPRINTF_MMU("%s demap invalidated entry [%02u]\n", strmmu, i);
             dump_mmu(env1);
@@ -234,6 +244,7 @@ static void replace_tlb_1bit_lru(SparcTLBEntry *tlb,
                                  uint64_t addr)
 {
     unsigned int i, replace_used;
+    bool real = cpu_has_hypervisor(env1) && (addr & TLB_UST1_IS_REAL_BIT);
 
     tlb_tte = sun4v_tte_to_sun4u(env1, addr, tlb_tte);
     if (cpu_has_hypervisor(env1)) {
@@ -243,13 +254,14 @@ static void replace_tlb_1bit_lru(SparcTLBEntry *tlb,
         for (i = 0; i < 64; i++) {
             uint32_t ctx = tlb[i].tag & 0x1fffU;
             /* check if new mapping overlaps an existing one */
-            if (new_ctx == ctx) {
+            if (tlb[i].real == real && (real || new_ctx == ctx)) {
                 uint64_t vaddr = tlb[i].tag & ~0x1fffULL;
                 uint64_t size = 8192ULL << 3 * TTE_PGSIZE(tlb[i].tte);
                 if (ranges_overlap(new_vaddr, new_size, vaddr, size)) {
                     DPRINTF_MMU("auto demap entry [%d] %lx->%lx\n", i, vaddr,
                                 new_vaddr);
-                    replace_tlb_entry(&tlb[i], tlb_tag, tlb_tte, env1);
+                    replace_tlb_entry(&tlb[i], tlb_tag, tlb_tte,
+                                      real, env1);
                     return;
                 }
             }
@@ -259,7 +271,7 @@ static void replace_tlb_1bit_lru(SparcTLBEntry *tlb,
     /* Try replacing invalid entry */
     for (i = 0; i < 64; i++) {
         if (!TTE_IS_VALID(tlb[i].tte)) {
-            replace_tlb_entry(&tlb[i], tlb_tag, tlb_tte, env1);
+            replace_tlb_entry(&tlb[i], tlb_tag, tlb_tte, real, env1);
 #ifdef DEBUG_MMU
             DPRINTF_MMU("%s lru replaced invalid entry [%i]\n", strmmu, i);
             dump_mmu(env1);
@@ -277,7 +289,7 @@ static void replace_tlb_1bit_lru(SparcTLBEntry *tlb,
         for (i = 0; i < 64; i++) {
             if (!TTE_IS_LOCKED(tlb[i].tte) && !TTE_IS_USED(tlb[i].tte)) {
 
-                replace_tlb_entry(&tlb[i], tlb_tag, tlb_tte, env1);
+                replace_tlb_entry(&tlb[i], tlb_tag, tlb_tte, real, env1);
 #ifdef DEBUG_MMU
                 DPRINTF_MMU("%s lru replaced unlocked %s entry [%i]\n",
                             strmmu, (replace_used ? "used" : "unused"), i);
@@ -299,7 +311,7 @@ static void replace_tlb_1bit_lru(SparcTLBEntry *tlb,
                 "replacing the last one\n", strmmu);
 #endif
     /* corner case: the last entry is replaced anyway */
-    replace_tlb_entry(&tlb[63], tlb_tag, tlb_tte, env1);
+    replace_tlb_entry(&tlb[63], tlb_tag, tlb_tte, real, env1);
 }
 
 #endif
@@ -1772,23 +1784,17 @@ void HELPER(st_asi)(CPUSPARCState *env, target_ulong addr, target_ulong val,
             return;
         }
     case ASI_ITLB_DATA_IN: /* I-MMU data in */
-        /* ignore real translation entries */
-        if (!(addr & TLB_UST1_IS_REAL_BIT)) {
-            replace_tlb_1bit_lru(env->itlb, env->immu.tag_access,
-                                 val, "immu", env, addr);
-        }
+        replace_tlb_1bit_lru(env->itlb, env->immu.tag_access,
+                             val, "immu", env, addr);
         return;
     case ASI_ITLB_DATA_ACCESS: /* I-MMU data access */
         {
-            /* TODO: auto demap */
-
             unsigned int i = (addr >> 3) & 0x3f;
+            bool real = cpu_has_hypervisor(env) &&
+                        (addr & TLB_UST1_IS_REAL_BIT);
 
-            /* ignore real translation entries */
-            if (!(addr & TLB_UST1_IS_REAL_BIT)) {
-                replace_tlb_entry(&env->itlb[i], env->immu.tag_access,
-                                  sun4v_tte_to_sun4u(env, addr, val), env);
-            }
+            replace_tlb_entry(&env->itlb[i], env->immu.tag_access,
+                              sun4v_tte_to_sun4u(env, addr, val), real, env);
 #ifdef DEBUG_MMU
             DPRINTF_MMU("immu data access replaced entry [%i]\n", i);
             dump_mmu(env);
@@ -1856,21 +1862,17 @@ void HELPER(st_asi)(CPUSPARCState *env, target_ulong addr, target_ulong val,
             return;
         }
     case ASI_DTLB_DATA_IN: /* D-MMU data in */
-      /* ignore real translation entries */
-      if (!(addr & TLB_UST1_IS_REAL_BIT)) {
-          replace_tlb_1bit_lru(env->dtlb, env->dmmu.tag_access,
-                               val, "dmmu", env, addr);
-      }
-      return;
+        replace_tlb_1bit_lru(env->dtlb, env->dmmu.tag_access,
+                             val, "dmmu", env, addr);
+        return;
     case ASI_DTLB_DATA_ACCESS: /* D-MMU data access */
         {
             unsigned int i = (addr >> 3) & 0x3f;
+            bool real = cpu_has_hypervisor(env) &&
+                        (addr & TLB_UST1_IS_REAL_BIT);
 
-            /* ignore real translation entries */
-            if (!(addr & TLB_UST1_IS_REAL_BIT)) {
-                replace_tlb_entry(&env->dtlb[i], env->dmmu.tag_access,
-                                  sun4v_tte_to_sun4u(env, addr, val), env);
-            }
+            replace_tlb_entry(&env->dtlb[i], env->dmmu.tag_access,
+                              sun4v_tte_to_sun4u(env, addr, val), real, env);
 #ifdef DEBUG_MMU
             DPRINTF_MMU("dmmu data access replaced entry [%i]\n", i);
             dump_mmu(env);

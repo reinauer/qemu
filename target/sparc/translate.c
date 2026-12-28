@@ -1645,7 +1645,8 @@ static DisasASI resolve_asi(DisasContext *dc, int asi, MemOp memop)
         case ASI_TWINX_REAL_L: /* Real address, twinx, LE */
         case ASI_QUAD_LDD_PHYS:
         case ASI_QUAD_LDD_PHYS_L:
-            mem_idx = MMU_PHYS_IDX;
+            mem_idx = (dc->def->features & CPU_FEATURE_HYPV) && !hypervisor(dc)
+                      ? MMU_REAL_IDX : MMU_PHYS_IDX;
             break;
         case ASI_N:  /* Nucleus */
         case ASI_NL: /* Nucleus LE */

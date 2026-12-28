@@ -830,6 +830,9 @@ static int sparc_cpu_mmu_index(CPUState *cs, bool ifetch)
     if (ifetch
         ? (env->lsu & IMMU_E) == 0 || (env->pstate & PS_RED) != 0
         : (env->lsu & DMMU_E) == 0) {
+        if (cpu_has_hypervisor(env) && !cpu_hypervisor_mode(env)) {
+            return MMU_REAL_IDX;
+        }
         return MMU_PHYS_IDX;
     } else if (cpu_hypervisor_mode(env)) {
         return MMU_PHYS_IDX;

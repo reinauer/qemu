@@ -365,6 +365,7 @@ enum {
 typedef struct SparcTLBEntry {
     uint64_t tag;
     uint64_t tte;
+    bool real;
 } SparcTLBEntry;
 
 struct CPUTimer
@@ -677,6 +678,7 @@ hwaddr cpu_get_phys_page_nofault(CPUSPARCState *env, target_ulong addr,
 #define MMU_KERNEL_SECONDARY_IDX 3
 #define MMU_NUCLEUS_IDX 4
 #define MMU_PHYS_IDX   5
+#define MMU_REAL_IDX   6
 #else
 #define MMU_USER_IDX   0
 #define MMU_KERNEL_IDX 1

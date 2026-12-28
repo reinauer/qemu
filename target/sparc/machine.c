@@ -39,6 +39,24 @@ static const VMStateDescription vmstate_trap_state = {
     }
 };
 
+static bool tlb_real_needed(void *opaque)
+{
+    SparcTLBEntry *entry = opaque;
+
+    return entry->real;
+}
+
+static const VMStateDescription vmstate_tlb_real = {
+    .name = "tlb_entry/real",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = tlb_real_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_BOOL(real, SparcTLBEntry),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 static const VMStateDescription vmstate_tlb_entry = {
     .name = "tlb_entry",
     .version_id = 1,
@@ -47,7 +65,11 @@ static const VMStateDescription vmstate_tlb_entry = {
         VMSTATE_UINT64(tag, SparcTLBEntry),
         VMSTATE_UINT64(tte, SparcTLBEntry),
         VMSTATE_END_OF_LIST()
-    }
+    },
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_tlb_real,
+        NULL
+    },
 };
 #endif
 

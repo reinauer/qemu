@@ -505,14 +505,16 @@ static inline hwaddr ultrasparc_truncate_physical(uint64_t x)
    entry size */
 static inline int ultrasparc_tag_match(SparcTLBEntry *tlb,
                                        uint64_t address, uint64_t context,
-                                       hwaddr *physical)
+                                       int mmu_idx, hwaddr *physical)
 {
     uint64_t mask = -(8192ULL << 3 * TTE_PGSIZE(tlb->tte));
 
     /* valid, context match, virtual address match? */
     if (TTE_IS_VALID(tlb->tte) &&
-        (TTE_IS_GLOBAL(tlb->tte) || tlb_compare_context(tlb, context))
-        && compare_masked(address, tlb->tag, mask)) {
+        tlb->real == (mmu_idx == MMU_REAL_IDX) &&
+        (tlb->real || TTE_IS_GLOBAL(tlb->tte) ||
+         tlb_compare_context(tlb, context)) &&
+        compare_masked(address, tlb->tag, mask)) {
         /* decode physical address */
         *physical = ((tlb->tte & mask) | (address & ~mask)) & 0x1ffffffe000ULL;
         return 1;
@@ -527,6 +529,7 @@ static uint64_t build_sfsr(CPUSPARCState *env, int mmu_idx, int rw)
 
     switch (mmu_idx) {
     case MMU_PHYS_IDX:
+    case MMU_REAL_IDX:
         sfsr |= SFSR_CT_NOTRANS;
         break;
     case MMU_USER_IDX:
@@ -597,7 +600,7 @@ static int get_physical_address_data(CPUSPARCState *env, CPUTLBEntryFull *full,
     for (i = 0; i < 64; i++) {
         /* ctx match, vaddr match, valid? */
         if (ultrasparc_tag_match(&env->dtlb[i], address, context,
-                                 &full->phys_addr)) {
+                                 mmu_idx, &full->phys_addr)) {
             int do_fault = 0;
 
             if (TTE_IS_IE(env->dtlb[i].tte)) {
@@ -659,7 +662,8 @@ static int get_physical_address_data(CPUSPARCState *env, CPUTLBEntryFull *full,
      * - JPS1: SFAR updated and some fields of SFSR updated
      */
     env->dmmu.tag_access = (address & ~0x1fffULL) | context;
-    cs->exception_index = TT_DMISS;
+    cs->exception_index = mmu_idx == MMU_REAL_IDX
+                          ? TT_DATA_REAL_TRANSLATION_MISS : TT_DMISS;
     return 1;
 }
 
@@ -687,7 +691,7 @@ static int get_physical_address_code(CPUSPARCState *env, CPUTLBEntryFull *full,
         break;
     }
 
-    if (env->tl == 0) {
+    if (env->tl == 0 && mmu_idx != MMU_REAL_IDX) {
         /* PRIMARY context */
         context = env->dmmu.mmu_primary_context & 0x1fff;
     } else {
@@ -697,8 +701,8 @@ static int get_physical_address_code(CPUSPARCState *env, CPUTLBEntryFull *full,
 
     for (i = 0; i < 64; i++) {
         /* ctx match, vaddr match, valid? */
-        if (ultrasparc_tag_match(&env->itlb[i],
-                                 address, context, &full->phys_addr)) {
+        if (ultrasparc_tag_match(&env->itlb[i], address, context,
+                                 mmu_idx, &full->phys_addr)) {
             /* access ok? */
             if (TTE_IS_PRIV(env->itlb[i].tte) && is_user) {
                 /* Fault status register */
@@ -735,7 +739,8 @@ static int get_physical_address_code(CPUSPARCState *env, CPUTLBEntryFull *full,
 
     /* Context is stored in DMMU (dmmuregs[1]) also for IMMU */
     env->immu.tag_access = (address & ~0x1fffULL) | context;
-    cs->exception_index = TT_TMISS;
+    cs->exception_index = mmu_idx == MMU_REAL_IDX
+                          ? TT_INSN_REAL_TRANSLATION_MISS : TT_TMISS;
     return 1;
 }
 
