@@ -2,6 +2,7 @@
 
 tests_sparc64_system_quick = [
   'migration',
+  'niagara',
 ]
 
 tests_sparc64_system_thorough = [
