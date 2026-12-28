@@ -540,10 +540,48 @@ static const VMStateDescription vmstate_bmdma = {
     }
 };
 
+static bool cmd646_intrq_needed(void *opaque)
+{
+    PCIIDEState *d = opaque;
+
+    /* Only if it is not what ide_pci_post_load() assumes */
+    return object_dynamic_cast(OBJECT(d), TYPE_CMD646_IDE) &&
+        d->intrq != (d->parent_obj.config[CMD646_MRDMODE] &
+                     CMD646_MRDMODE_INTR);
+}
+
+static const VMStateDescription vmstate_cmd646_intrq = {
+    .name = "ide/cmd646_intrq",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = cmd646_intrq_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT8(intrq, PCIIDEState),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
+#define INTRQ_NOT_LOADED 0xff
+
+static int ide_pci_pre_load(void *opaque)
+{
+    PCIIDEState *d = opaque;
+
+    d->intrq = INTRQ_NOT_LOADED;
+    return 0;
+}
+
 static int ide_pci_post_load(void *opaque, int version_id)
 {
     PCIIDEState *d = opaque;
     int i;
+
+    if (!object_dynamic_cast(OBJECT(d), TYPE_CMD646_IDE)) {
+        d->intrq = 0;
+    } else if (d->intrq == INTRQ_NOT_LOADED) {
+        /* The bits were the state of the lines in older versions */
+        d->intrq = d->parent_obj.config[CMD646_MRDMODE] & CMD646_MRDMODE_INTR;
+    }
 
     for(i = 0; i < 2; i++) {
         /* current versions always store 0/1, but older version
@@ -559,6 +597,7 @@ const VMStateDescription vmstate_ide_pci = {
     .name = "ide",
     .version_id = 3,
     .minimum_version_id = 0,
+    .pre_load = ide_pci_pre_load,
     .post_load = ide_pci_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_PCI_DEVICE(parent_obj, PCIIDEState),
@@ -568,6 +607,10 @@ const VMStateDescription vmstate_ide_pci = {
         VMSTATE_IDE_DRIVES(bus[0].ifs, PCIIDEState),
         VMSTATE_IDE_DRIVES(bus[1].ifs, PCIIDEState),
         VMSTATE_END_OF_LIST()
+    },
+    .subsections = (const VMStateDescription * const []) {
+        &vmstate_cmd646_intrq,
+        NULL
     }
 };
 

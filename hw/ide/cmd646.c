@@ -44,7 +44,7 @@
 #define   CNTRL_EN_CH1       0x08
 #define ARTTIM23             0x57
 #define    ARTTIM23_INTR_CH1 0x10
-#define MRDMODE              0x71
+#define MRDMODE              CMD646_MRDMODE
 #define   MRDMODE_INTR_CH0   0x04
 #define   MRDMODE_INTR_CH1   0x08
 #define   MRDMODE_BLK_CH0    0x10
