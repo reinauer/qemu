@@ -50,6 +50,21 @@ void HELPER(debug)(CPUSPARCState *env)
 }
 
 #ifdef TARGET_SPARC64
+void HELPER(wrstick)(CPUSPARCState *env, uint64_t count)
+{
+#ifndef CONFIG_USER_ONLY
+    cpu_tick_set_count(env->stick, count);
+    /* Both comparators use the same underlying STICK counter. */
+    env->hstick->clock_offset = env->stick->clock_offset;
+    if (!env->hstick->disabled) {
+        cpu_tick_set_limit(env->hstick, env->hstick_cmpr);
+    }
+    if (!env->stick->disabled) {
+        cpu_tick_set_limit(env->stick, env->stick_cmpr);
+    }
+#endif
+}
+
 void HELPER(tick_set_count)(void *opaque, uint64_t count)
 {
 #if !defined(CONFIG_USER_ONLY)

@@ -117,6 +117,7 @@ static void main_cpu_reset(void *opaque)
     cpu_timer_reset(env->tick);
     cpu_timer_reset(env->stick);
     cpu_timer_reset(env->hstick);
+    env->hstick->clock_offset = env->stick->clock_offset;
 
     env->gregs[1] = 0; /* Memory start */
     env->gregs[2] = current_machine->ram_size; /* Memory size */
@@ -180,8 +181,8 @@ static void hstick_irq(void *opaque)
         trace_sparc64_cpu_hstick_irq_fire();
     }
 
-    env->softint |= SOFTINT_STIMER;
-    cpu_kick_irq(cpu);
+    env->hintp |= HINTP_HSP;
+    cpu_interrupt(CPU(cpu), CPU_INTERRUPT_HSTICK);
 }
 
 static int64_t cpu_to_timer_ticks(int64_t cpu_ticks, uint32_t frequency)

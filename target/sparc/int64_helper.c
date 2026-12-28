@@ -28,6 +28,7 @@
 #include "qemu/plugin.h"
 
 static const char * const excp_names[0x80] = {
+    [TT_HSTICK] = "Hyperprivileged STICK Match",
     [TT_TFAULT] = "Instruction Access Fault",
     [TT_TMISS] = "Instruction Access MMU Miss",
     [TT_CODE_ACCESS] = "Instruction Access Error",
@@ -226,9 +227,11 @@ void sparc_cpu_do_interrupt(CPUState *cs)
             cpu_change_pstate(env, PS_PEF | PS_PRIV | PS_MG);
         }
         break;
+    case TT_HSTICK:
     case TT_INSN_REAL_TRANSLATION_MISS ... TT_DATA_REAL_TRANSLATION_MISS:
     case TT_HTRAP ... TT_HTRAP + 127:
         env->hpstate |= HS_PRIV;
+        env->pstate = PS_PEF | PS_PRIV;
         break;
     default:
         cpu_change_pstate(env, PS_PEF | PS_PRIV | PS_AG);
@@ -254,6 +257,7 @@ void sparc_cpu_do_interrupt(CPUState *cs)
 
     switch (intno) {
     case TT_EXTINT:
+    case TT_HSTICK:
     case TT_IVEC:
         qemu_plugin_vcpu_interrupt_cb(cs, tsptr->tpc);
         break;
@@ -265,6 +269,20 @@ void sparc_cpu_do_interrupt(CPUState *cs)
 trap_state *cpu_tsptr(CPUSPARCState* env)
 {
     return &env->ts[env->tl & MAXTL_MASK];
+}
+
+void HELPER(wrhintp)(CPUSPARCState *env, uint64_t value)
+{
+#ifndef CONFIG_USER_ONLY
+    bql_lock();
+    env->hintp = value & HINTP_HSP;
+    if (env->hintp) {
+        cpu_interrupt(env_cpu(env), CPU_INTERRUPT_HSTICK);
+    } else {
+        cpu_reset_interrupt(env_cpu(env), CPU_INTERRUPT_HSTICK);
+    }
+    bql_unlock();
+#endif
 }
 
 static bool do_modify_softint(CPUSPARCState *env, uint32_t value)

@@ -69,6 +69,7 @@ static void sparc_cpu_reset_hold(Object *obj, ResetType type)
         env->pstate |= PS_AG;
     }
     env->hpstate = cpu_has_hypervisor(env) ? HS_PRIV : 0;
+    env->hstick_cmpr = TICK_INT_DIS;
     env->tl = env->maxtl;
     env->gl = 2;
     cpu_tsptr(env)->tt = TT_POWER_ON_RESET;
@@ -85,8 +86,24 @@ static void sparc_cpu_reset_hold(Object *obj, ResetType type)
 }
 
 #ifndef CONFIG_USER_ONLY
+#ifdef TARGET_SPARC64
+/* Hyperprivileged interrupts ignore PIL and guest PSTATE.IE. */
+static bool hstick_enabled(CPUSPARCState *env)
+{
+    return !cpu_hypervisor_mode(env) || (env->pstate & PS_IE);
+}
+#endif
+
 static bool sparc_cpu_exec_interrupt(CPUState *cs, int interrupt_request)
 {
+#ifdef TARGET_SPARC64
+    if ((interrupt_request & CPU_INTERRUPT_HSTICK) &&
+        hstick_enabled(cpu_env(cs))) {
+        cs->exception_index = TT_HSTICK;
+        sparc_cpu_do_interrupt(cs);
+        return true;
+    }
+#endif
     if (interrupt_request & CPU_INTERRUPT_HARD) {
         CPUSPARCState *env = cpu_env(cs);
 
@@ -787,6 +804,12 @@ static void sparc_restore_state_to_opc(CPUState *cs,
 #ifndef CONFIG_USER_ONLY
 static bool sparc_cpu_has_work(CPUState *cs)
 {
+#ifdef TARGET_SPARC64
+    if (cpu_test_interrupt(cs, CPU_INTERRUPT_HSTICK) &&
+        hstick_enabled(cpu_env(cs))) {
+        return true;
+    }
+#endif
     return cpu_test_interrupt(cs, CPU_INTERRUPT_HARD) &&
            cpu_interrupts_enabled(cpu_env(cs));
 }

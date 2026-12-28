@@ -88,6 +88,7 @@ enum {
 #define TT_INSN_REAL_TRANSLATION_MISS 0x3e
 #define TT_DATA_REAL_TRANSLATION_MISS 0x3f
 #define TT_EXTINT   0x40
+#define TT_HSTICK   0x5e
 #define TT_IVEC     0x60
 #define TT_TMISS    0x64
 #define TT_DMISS    0x68
@@ -537,6 +538,8 @@ struct CPUArchState {
     uint64_t ivec_status;
     uint64_t ivec_data[3];
     uint32_t softint;
+#define HINTP_HSP   1
+#define CPU_INTERRUPT_HSTICK CPU_INTERRUPT_TGT_EXT_0
 #define SOFTINT_TIMER   1
 #define SOFTINT_STIMER  (1 << 16)
 #define SOFTINT_INTRMASK (0xFFFE)

@@ -59,6 +59,7 @@
 # define gen_helper_tick_set_limit(P, S)        qemu_build_not_reached()
 # define gen_helper_wrccr(E, S)                 qemu_build_not_reached()
 # define gen_helper_wrcwp(E, S)                 qemu_build_not_reached()
+# define gen_helper_wrhintp(E, S)              qemu_build_not_reached()
 # define gen_helper_wrgl(E, S)                  qemu_build_not_reached()
 # define gen_helper_write_softint(E, S)         qemu_build_not_reached()
 # define gen_helper_wrpil(E, S)                 qemu_build_not_reached()
@@ -3467,11 +3468,8 @@ TRANS(WRTICK_CMPR, 64, do_wr_special, a, supervisor(dc), do_wrtick_cmpr)
 static void do_wrstick(DisasContext *dc, TCGv src)
 {
 #ifdef TARGET_SPARC64
-    TCGv_ptr r_tickptr = tcg_temp_new_ptr();
-
-    tcg_gen_ld_ptr(r_tickptr, tcg_env, offsetof(CPUSPARCState, stick));
     translator_io_start(&dc->base);
-    gen_helper_tick_set_count(r_tickptr, src);
+    gen_helper_wrstick(tcg_env, src);
     /* End TB to handle timer interrupt */
     dc->base.is_jmp = DISAS_EXIT;
 #else
@@ -3726,7 +3724,9 @@ TRANS(WRHPR_htstate, HYPV, do_wr_special, a, hypervisor(dc), do_wrhtstate)
 
 static void do_wrhintp(DisasContext *dc, TCGv src)
 {
-    tcg_gen_st_tl(src, tcg_env, env64_field_offsetof(hintp));
+    translator_io_start(&dc->base);
+    gen_helper_wrhintp(tcg_env, src);
+    dc->base.is_jmp = DISAS_EXIT;
 }
 
 TRANS(WRHPR_hintp, HYPV, do_wr_special, a, hypervisor(dc), do_wrhintp)
