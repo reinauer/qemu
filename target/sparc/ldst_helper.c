@@ -124,6 +124,20 @@ static uint64_t ultrasparc_tag_target(uint64_t tag_access_register)
     return ((tag_access_register & 0x1fff) << 48) | (tag_access_register >> 22);
 }
 
+/* T1 supplement, table 13-17. Partition zero, no parity model. */
+static uint64_t ultrasparc_tag_read(CPUSPARCState *env,
+                                    const SparcTLBEntry *entry)
+{
+    if (cpu_has_hypervisor(env)) {
+        uint64_t tag = sextract64(entry->tag, 0, 48);
+        uint64_t mux = 7 - TTE_PGSIZE(entry->tte);
+
+        return (tag & MAKE_64BIT_MASK(0, 56)) | (mux << 56) |
+               ((uint64_t)entry->real << 60);
+    }
+    return entry->tag;
+}
+
 static void replace_tlb_entry(SparcTLBEntry *tlb,
                               uint64_t tlb_tag, uint64_t tlb_tte,
                               bool real, CPUSPARCState *env)
@@ -1470,7 +1484,7 @@ uint64_t HELPER(ld_asi)(CPUSPARCState *env, target_ulong addr,
         {
             int reg = (addr >> 3) & 0x3f;
 
-            ret = env->itlb[reg].tag;
+            ret = ultrasparc_tag_read(env, &env->itlb[reg]);
             break;
         }
     case ASI_DMMU: /* D-MMU regs */
@@ -1536,7 +1550,7 @@ uint64_t HELPER(ld_asi)(CPUSPARCState *env, target_ulong addr,
         {
             int reg = (addr >> 3) & 0x3f;
 
-            ret = env->dtlb[reg].tag;
+            ret = ultrasparc_tag_read(env, &env->dtlb[reg]);
             break;
         }
     case ASI_INTR_DISPATCH_STAT: /* Interrupt dispatch, RO */
