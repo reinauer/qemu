@@ -37,6 +37,7 @@
 #include "qapi/error.h"
 #include "qemu/log.h"
 #include "qemu/module.h"
+#include "system/address-spaces.h"
 #include "system/runstate.h"
 #include "trace.h"
 
@@ -170,6 +171,20 @@ static void sabre_config_write(void *opaque, hwaddr addr,
         break;
     case 0x2000 ... 0x202f: /* PCI control */
         s->pci_control[(addr & 0x3f) >> 2] = val;
+        break;
+    case 0x2810 ... 0x2817: /* Flush synchronization of psycho */
+    case 0x4810 ... 0x4817:
+        if (!s->psycho) {
+            break;
+        }
+        if (addr & 4) {
+            /* Nothing is in the streaming buffers, so tell that at once */
+            address_space_stq_be(&address_space_memory,
+                                 (s->fsync_high << 32 | val) & ~0x3fULL, ~0ULL,
+                                 MEMTXATTRS_UNSPECIFIED, NULL);
+        } else {
+            s->fsync_high = val;
+        }
         break;
     case 0xf020 ... 0xf027: /* Reset control */
         if (addr & 4) {

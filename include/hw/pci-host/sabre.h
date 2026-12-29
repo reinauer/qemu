@@ -42,6 +42,7 @@ struct SabreState {
     PCIBus *busA;
     MemoryRegion psycho_mmio[2];
     MemoryRegion psycho_ioport[2];
+    uint64_t fsync_high;
     uint32_t pci_control[16];
     uint32_t pci_irq_map[8];
     uint32_t pci_err_irq_map[4];
