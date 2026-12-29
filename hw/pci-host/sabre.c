@@ -246,14 +246,31 @@ static const MemoryRegionOps sabre_config_ops = {
     .endianness = DEVICE_BIG_ENDIAN,
 };
 
+/*
+ * The configuration space of psycho is one for both busses. The root bus of
+ * PBM A answers to the number that the firmware gives it.
+ */
+static PCIBus *sabre_config_bus(SabreState *s, hwaddr *addr)
+{
+    unsigned int bus = (*addr >> 16) & 0xff;
+
+    if (!s->psycho || bus < PSYCHO_BUS_A) {
+        return PCI_HOST_BRIDGE(s)->bus;
+    }
+    if (bus == PSYCHO_BUS_A) {
+        *addr &= 0xffff;
+    }
+    return s->busA;
+}
+
 static void sabre_pci_config_write(void *opaque, hwaddr addr,
                                    uint64_t val, unsigned size)
 {
     SabreState *s = opaque;
-    PCIHostState *phb = PCI_HOST_BRIDGE(s);
+    PCIBus *bus = sabre_config_bus(s, &addr);
 
     trace_sabre_pci_config_write(addr, val);
-    pci_data_write(phb->bus, addr, val, size);
+    pci_data_write(bus, addr, val, size);
 }
 
 static uint64_t sabre_pci_config_read(void *opaque, hwaddr addr,
@@ -261,9 +278,9 @@ static uint64_t sabre_pci_config_read(void *opaque, hwaddr addr,
 {
     uint32_t ret;
     SabreState *s = opaque;
-    PCIHostState *phb = PCI_HOST_BRIDGE(s);
+    PCIBus *bus = sabre_config_bus(s, &addr);
 
-    ret = pci_data_read(phb->bus, addr, size);
+    ret = pci_data_read(bus, addr, size);
     trace_sabre_pci_config_read(addr, ret);
     return ret;
 }
@@ -296,6 +313,25 @@ static int pci_simbaA_map_irq(PCIDevice *pci_dev, int irq_num)
 static int pci_simbaB_map_irq(PCIDevice *pci_dev, int irq_num)
 {
     return (0x10 + (PCI_SLOT(pci_dev->devfn) << 2) + irq_num) & 0x1f;
+}
+
+/* The slots of psycho begin at device 1 on bus A, and at device 2 on bus B */
+static int pci_psychoA_map_irq(PCIDevice *pci_dev, int irq_num)
+{
+    return (((PCI_SLOT(pci_dev->devfn) - 1) << 2) + irq_num) & 0xf;
+}
+
+static int pci_psychoB_map_irq(PCIDevice *pci_dev, int irq_num)
+{
+    switch (PCI_SLOT(pci_dev->devfn)) {
+    case 1:
+        return OBIO_NIC_IRQ;
+    case 3:
+        return OBIO_HDD_IRQ;
+    default:
+        break;
+    }
+    return 0x10 | ((((PCI_SLOT(pci_dev->devfn) - 2) << 2) + irq_num) & 0xf);
 }
 
 static void pci_sabre_set_irq(void *opaque, int irq_num, int level)
@@ -351,6 +387,10 @@ static void sabre_reset(DeviceState *d)
         s->reset_control = POR;
     }
 
+    if (s->psycho) {
+        return;
+    }
+
     /* As this is the busA PCI bridge which contains the on-board devices
      * attached to the ebus, ensure that we initially allow IO transactions
      * so that we get the early serial console until OpenBIOS can properly
@@ -367,6 +407,46 @@ static const MemoryRegionOps pci_config_ops = {
     .endianness = DEVICE_LITTLE_ENDIAN,
 };
 
+static void psycho_realize(SabreState *s)
+{
+    DeviceState *dev = DEVICE(s);
+    DeviceState *pbm;
+    PCIHostState *phb = PCI_HOST_BRIDGE(dev);
+    static const char *const names[] = { "psycho-a", "psycho-b" };
+    int i;
+
+    for (i = 0; i < 2; i++) {
+        g_autofree char *mem = g_strdup_printf("%s-mmio", names[i]);
+        g_autofree char *io = g_strdup_printf("%s-ioport", names[i]);
+
+        memory_region_init(&s->psycho_mmio[i], OBJECT(s), mem, 0x80000000ULL);
+        memory_region_add_subregion(&s->pci_mmio, i * 0x80000000ULL,
+                                    &s->psycho_mmio[i]);
+        memory_region_init(&s->psycho_ioport[i], OBJECT(s), io, 0x10000);
+        memory_region_add_subregion(&s->pci_ioport, i * 0x10000,
+                                    &s->psycho_ioport[i]);
+    }
+
+    pbm = qdev_new(TYPE_PSYCHO_PBM);
+    object_property_add_child(OBJECT(s), "pbm-a", OBJECT(pbm));
+    s->busA = pci_register_root_bus(pbm, "pciA",
+                                    pci_sabre_set_irq, pci_psychoA_map_irq, s,
+                                    &s->psycho_mmio[0], &s->psycho_ioport[0],
+                                    0, 0x40, TYPE_PCI_BUS);
+    PCI_HOST_BRIDGE(pbm)->bus = s->busA;
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(pbm), &error_fatal);
+    phb->bus = pci_register_root_bus(dev, "pciB",
+                                     pci_sabre_set_irq, pci_psychoB_map_irq, s,
+                                     &s->psycho_mmio[1], &s->psycho_ioport[1],
+                                     0, 0x40, TYPE_PCI_BUS);
+    pci_create_simple(s->busA, 0, TYPE_PSYCHO_PCI_DEVICE);
+    pci_create_simple(phb->bus, 0, TYPE_PSYCHO_PCI_DEVICE);
+
+    /* Both busses share one IOMMU */
+    pci_setup_iommu(s->busA, &sabre_iommu_ops, s->iommu);
+    pci_setup_iommu(phb->bus, &sabre_iommu_ops, s->iommu);
+}
+
 static void sabre_realize(DeviceState *dev, Error **errp)
 {
     SabreState *s = SABRE(dev);
@@ -376,6 +456,13 @@ static void sabre_realize(DeviceState *dev, Error **errp)
     memory_region_init(&s->pci_mmio, OBJECT(s), "pci-mmio", 0x100000000ULL);
     memory_region_add_subregion(get_system_memory(), s->mem_base,
                                 &s->pci_mmio);
+    memory_region_add_subregion_overlap(&s->sabre_config, 0x200,
+                    sysbus_mmio_get_region(SYS_BUS_DEVICE(s->iommu), 0), 1);
+
+    if (s->psycho) {
+        psycho_realize(s);
+        return;
+    }
 
     phb->bus = pci_register_root_bus(dev, "pci",
                                      pci_sabre_set_irq, pci_sabre_map_irq, s,
@@ -386,8 +473,6 @@ static void sabre_realize(DeviceState *dev, Error **errp)
     pci_create_simple(phb->bus, 0, TYPE_SABRE_PCI_DEVICE);
 
     /* IOMMU */
-    memory_region_add_subregion_overlap(&s->sabre_config, 0x200,
-                    sysbus_mmio_get_region(SYS_BUS_DEVICE(s->iommu), 0), 1);
     pci_setup_iommu(phb->bus, &sabre_iommu_ops, s->iommu);
 
     /* APB secondary busses */
@@ -483,6 +568,23 @@ static const TypeInfo sabre_pci_info = {
     },
 };
 
+static void psycho_pci_class_init(ObjectClass *klass, const void *data)
+{
+    PCI_DEVICE_CLASS(klass)->device_id = 0x8000;
+}
+
+static const TypeInfo psycho_pbm_info = {
+    .name          = TYPE_PSYCHO_PBM,
+    .parent        = TYPE_PCI_HOST_BRIDGE,
+    .instance_size = sizeof(PCIHostState),
+};
+
+static const TypeInfo psycho_pci_info = {
+    .name          = TYPE_PSYCHO_PCI_DEVICE,
+    .parent        = TYPE_SABRE_PCI_DEVICE,
+    .class_init    = psycho_pci_class_init,
+};
+
 static char *sabre_ofw_unit_address(const SysBusDevice *dev)
 {
     SabreState *s = SABRE(dev);
@@ -495,6 +597,7 @@ static char *sabre_ofw_unit_address(const SysBusDevice *dev)
 static const Property sabre_properties[] = {
     DEFINE_PROP_UINT64("special-base", SabreState, special_base, 0),
     DEFINE_PROP_UINT64("mem-base", SabreState, mem_base, 0),
+    DEFINE_PROP_BOOL("psycho", SabreState, psycho, false),
 };
 
 static void sabre_class_init(ObjectClass *klass, const void *data)
@@ -521,6 +624,8 @@ static void sabre_register_types(void)
 {
     type_register_static(&sabre_info);
     type_register_static(&sabre_pci_info);
+    type_register_static(&psycho_pci_info);
+    type_register_static(&psycho_pbm_info);
 }
 
 type_init(sabre_register_types)

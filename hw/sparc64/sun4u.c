@@ -79,6 +79,7 @@ struct hwdef {
     uint16_t machine_id;
     uint64_t prom_addr;
     uint64_t console_serial_base;
+    bool psycho;
 };
 
 struct EbusState {
@@ -620,6 +621,7 @@ static void sun4uv_init(MemoryRegion *address_space_mem,
     sabre = SABRE(qdev_new(TYPE_SABRE));
     qdev_prop_set_uint64(DEVICE(sabre), "special-base", PBM_SPECIAL_BASE);
     qdev_prop_set_uint64(DEVICE(sabre), "mem-base", PBM_MEM_BASE);
+    qdev_prop_set_bit(DEVICE(sabre), "psycho", hwdef->psycho);
     object_property_set_link(OBJECT(sabre), "iommu", OBJECT(iommu),
                              &error_abort);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(sabre), &error_fatal);
@@ -638,15 +640,26 @@ static void sun4uv_init(MemoryRegion *address_space_mem,
     }
 
     pci_bus = PCI_HOST_BRIDGE(sabre)->bus;
-    pci_busA = pci_bridge_get_sec_bus(sabre->bridgeA);
-    pci_busB = pci_bridge_get_sec_bus(sabre->bridgeB);
+    if (hwdef->psycho) {
+        /* The on-board devices are on bus B, the bus A is free */
+        pci_busA = pci_bus;
+        pci_busB = sabre->busA;
+    } else {
+        pci_busA = pci_bridge_get_sec_bus(sabre->bridgeA);
+        pci_busB = pci_bridge_get_sec_bus(sabre->bridgeB);
+    }
 
     /* Only in-built Simba APBs can exist on the root bus, slot 0 on busA is
        reserved (leaving no slots free after on-board devices) however slots
        0-3 are free on busB */
-    pci_bus_set_slot_reserved_mask(pci_bus, 0xfffffffc);
-    pci_bus_set_slot_reserved_mask(pci_busA, 0xfffffff1);
-    pci_bus_set_slot_reserved_mask(pci_busB, 0xfffffff0);
+    if (hwdef->psycho) {
+        pci_bus_set_slot_reserved_mask(pci_busA, 0xffffffc0);
+        pci_bus_set_slot_reserved_mask(pci_busB, 0xffffffc0);
+    } else {
+        pci_bus_set_slot_reserved_mask(pci_bus, 0xfffffffc);
+        pci_bus_set_slot_reserved_mask(pci_busA, 0xfffffff1);
+        pci_bus_set_slot_reserved_mask(pci_busB, 0xfffffff0);
+    }
 
     ebus = pci_new_multifunction(PCI_DEVFN(1, 0), TYPE_EBUS);
     qdev_prop_set_uint64(DEVICE(ebus), "console-serial-base",
@@ -774,8 +787,10 @@ static void sun4uv_init(MemoryRegion *address_space_mem,
      * Mark internal PCI busses as full so that the plugging of additional
      * PCI devices happens on the right bus that still has free slots:
      */
-    qbus_mark_full(&pci_bus->qbus);
-    qbus_mark_full(&pci_busA->qbus);
+    if (!hwdef->psycho) {
+        qbus_mark_full(&pci_bus->qbus);
+        qbus_mark_full(&pci_busA->qbus);
+    }
 }
 
 enum {
@@ -831,12 +846,24 @@ static const struct hwdef hwdefs[] = {
         .prom_addr = 0x1fff0000000ULL,
         .console_serial_base = 0,
     },
+    /* Sun4u with the host bridge of the Ultra 30, 60 and 80 */
+    {
+        .machine_id = sun4u_id,
+        .prom_addr = 0x1fff0000000ULL,
+        .console_serial_base = 0,
+        .psycho = true,
+    },
 };
 
 /* Sun4u hardware initialisation */
 static void sun4u_init(MachineState *machine)
 {
     sun4uv_init(get_system_memory(), machine, &hwdefs[0]);
+}
+
+static void sun4u_psycho_init(MachineState *machine)
+{
+    sun4uv_init(get_system_memory(), machine, &hwdefs[2]);
 }
 
 /* Sun4v hardware initialisation */
@@ -881,6 +908,22 @@ static const TypeInfo sun4u_type = {
     },
 };
 
+static void sun4u_psycho_class_init(ObjectClass *oc, const void *data)
+{
+    MachineClass *mc = MACHINE_CLASS(oc);
+
+    mc->desc = "Sun4u platform with psycho host bridge";
+    mc->init = sun4u_psycho_init;
+    mc->is_default = false;
+    mc->default_cpu_type = SPARC_CPU_TYPE_NAME("TI-UltraSparc-II");
+}
+
+static const TypeInfo sun4u_psycho_type = {
+    .name = MACHINE_TYPE_NAME("sun4u-psycho"),
+    .parent = MACHINE_TYPE_NAME("sun4u"),
+    .class_init = sun4u_psycho_class_init,
+};
+
 static void sun4v_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
@@ -910,6 +953,7 @@ static void sun4u_register_types(void)
     type_register_static(&ram_info);
 
     type_register_static(&sun4u_type);
+    type_register_static(&sun4u_psycho_type);
     type_register_static(&sun4v_type);
 }
 

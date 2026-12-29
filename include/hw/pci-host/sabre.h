@@ -37,6 +37,11 @@ struct SabreState {
     IOMMUState *iommu;
     PCIBridge *bridgeA;
     PCIBridge *bridgeB;
+    /* psycho has two root busses instead of the bridges; phb->bus is B */
+    bool psycho;
+    PCIBus *busA;
+    MemoryRegion psycho_mmio[2];
+    MemoryRegion psycho_ioport[2];
     uint32_t pci_control[16];
     uint32_t pci_irq_map[8];
     uint32_t pci_err_irq_map[4];
@@ -46,6 +51,14 @@ struct SabreState {
     uint32_t reset_control;
     unsigned int nr_resets;
 };
+
+#define TYPE_PSYCHO_PCI_DEVICE "psycho-pci"
+
+/* PBM A of psycho; QEMU wants a host bridge for each root bus */
+#define TYPE_PSYCHO_PBM "psycho-pbm"
+
+/* The number of the first bus behind PBM A of psycho */
+#define PSYCHO_BUS_A         0x80
 
 #define TYPE_SABRE "sabre"
 OBJECT_DECLARE_SIMPLE_TYPE(SabreState, SABRE)
