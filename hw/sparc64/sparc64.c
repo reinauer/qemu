@@ -66,7 +66,8 @@ void sparc64_cpu_set_ivec_irq(void *opaque, int irq, int level)
 {
     SPARCCPU *cpu = opaque;
     CPUSPARCState *env = &cpu->env;
-    uint64_t data = (0x1f << 6) | irq;
+    /* Schizo has the number of its port in IRQ, sabre is at port 1f */
+    uint64_t data = irq < 0x40 ? (0x1f << 6) | irq : irq;
 
     if (level) {
         if (!(env->ivec_status & 0x20)) {

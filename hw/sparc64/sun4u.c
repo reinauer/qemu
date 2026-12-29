@@ -35,6 +35,7 @@
 #include "hw/pci/pci_host.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/pci-host/sabre.h"
+#include "hw/pci-host/schizo.h"
 #include "hw/char/serial-isa.h"
 #include "hw/char/serial-mm.h"
 #include "hw/char/parallel-isa.h"
@@ -80,6 +81,8 @@ struct hwdef {
     uint64_t prom_addr;
     uint64_t console_serial_base;
     bool psycho;
+    /* The PCI ID of a schizo or tomatillo, or 0 */
+    uint16_t schizo;
 };
 
 struct EbusState {
@@ -583,6 +586,70 @@ static const TypeInfo ram_info = {
     .class_init    = ram_class_init,
 };
 
+/*
+ * A schizo or tomatillo has two busses, and each has an IOMMU. The first one
+ * gets the devices of the board.
+ */
+static DeviceState *sun4u_schizo_init(uint16_t id, PCIBus **busses)
+{
+    DeviceState *first = NULL;
+    int i;
+
+    for (i = 0; i < 2; i++) {
+        DeviceState *iommu = qdev_new(TYPE_SUN4U_IOMMU);
+        DeviceState *pbm = qdev_new(TYPE_SCHIZO_PBM);
+
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(iommu), &error_fatal);
+        qdev_prop_set_bit(pbm, "tomatillo", id == 0xa801);
+        qdev_prop_set_bit(pbm, "second", i);
+        object_property_set_link(OBJECT(pbm), "iommu", OBJECT(iommu),
+                                 &error_abort);
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(pbm), &error_fatal);
+        busses[i] = PCI_HOST_BRIDGE(pbm)->bus;
+        if (!i) {
+            first = pbm;
+        }
+    }
+    return first;
+}
+
+/*
+ * The firmware is the same for all machines. It looks for the PCI ID of the
+ * bridge where sabre has it, and for the configuration device at the first
+ * I/O ports of sabre.
+ */
+static uint64_t bridge_id_read(void *opaque, hwaddr addr, unsigned size)
+{
+    return extract64((uint64_t)(uintptr_t)opaque << 16 | PCI_VENDOR_ID_SUN,
+                     addr * 8, size * 8);
+}
+
+static void bridge_id_write(void *opaque, hwaddr addr, uint64_t val,
+                            unsigned size)
+{
+}
+
+static const MemoryRegionOps bridge_id_ops = {
+    .read = bridge_id_read,
+    .write = bridge_id_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+};
+
+static void sun4u_firmware_window(uint16_t id, MemoryRegion *fw_cfg)
+{
+    MemoryRegion *mr = g_new(MemoryRegion, 1);
+    MemoryRegion *alias = g_new(MemoryRegion, 1);
+
+    memory_region_init_io(mr, NULL, &bridge_id_ops, (void *)(uintptr_t)id,
+                          "bridge-id", 4);
+    memory_region_add_subregion(get_system_memory(),
+                                PBM_SPECIAL_BASE + 0x1000000ULL, mr);
+    memory_region_init_alias(alias, NULL, "fw-cfg-window", fw_cfg, 0,
+                             memory_region_size(fw_cfg));
+    memory_region_add_subregion(get_system_memory(), PBM_SPECIAL_BASE +
+                                0x2000000ULL + BIOS_CFG_IOPORT, alias);
+}
+
 static void sun4uv_init(MemoryRegion *address_space_mem,
                         MachineState *machine,
                         const struct hwdef *hwdef)
@@ -596,7 +663,7 @@ static void sun4uv_init(MemoryRegion *address_space_mem,
     PCIBus *pci_bus, *pci_busA, *pci_busB;
     PCIDevice *ebus, *pci_dev;
     SysBusDevice *s;
-    DeviceState *iommu, *dev;
+    DeviceState *iommu, *dev, *host;
     FWCfgState *fw_cfg;
     NICInfo *nd;
     MACAddr macaddr;
@@ -617,42 +684,51 @@ static void sun4uv_init(MemoryRegion *address_space_mem,
 
     prom_init(hwdef->prom_addr, machine->firmware);
 
-    /* Init sabre (PCI host bridge) */
-    sabre = SABRE(qdev_new(TYPE_SABRE));
-    qdev_prop_set_uint64(DEVICE(sabre), "special-base", PBM_SPECIAL_BASE);
-    qdev_prop_set_uint64(DEVICE(sabre), "mem-base", PBM_MEM_BASE);
-    qdev_prop_set_bit(DEVICE(sabre), "psycho", hwdef->psycho);
-    object_property_set_link(OBJECT(sabre), "iommu", OBJECT(iommu),
-                             &error_abort);
-    sysbus_realize_and_unref(SYS_BUS_DEVICE(sabre), &error_fatal);
+    if (hwdef->schizo) {
+        PCIBus *busses[2];
 
-    /* sabre_config */
-    sysbus_mmio_map(SYS_BUS_DEVICE(sabre), 0, PBM_SPECIAL_BASE);
-    /* PCI configuration space */
-    sysbus_mmio_map(SYS_BUS_DEVICE(sabre), 1, PBM_SPECIAL_BASE + 0x1000000ULL);
-    /* pci_ioport */
-    sysbus_mmio_map(SYS_BUS_DEVICE(sabre), 2, PBM_SPECIAL_BASE + 0x2000000ULL);
-
-    /* Wire up PCI interrupts to CPU */
-    for (i = 0; i < IVEC_MAX; i++) {
-        qdev_connect_gpio_out_named(DEVICE(sabre), "ivec-irq", i,
-            qdev_get_gpio_in_named(DEVICE(cpu), "ivec-irq", i));
-    }
-
-    pci_bus = PCI_HOST_BRIDGE(sabre)->bus;
-    if (hwdef->psycho) {
-        /* The on-board devices are on bus B, the bus A is free */
-        pci_busA = pci_bus;
-        pci_busB = sabre->busA;
+        host = sun4u_schizo_init(hwdef->schizo, busses);
+        pci_bus = pci_busA = busses[0];
+        pci_busB = busses[1];
     } else {
-        pci_busA = pci_bridge_get_sec_bus(sabre->bridgeA);
-        pci_busB = pci_bridge_get_sec_bus(sabre->bridgeB);
+        /* Init sabre (PCI host bridge) */
+        sabre = SABRE(qdev_new(TYPE_SABRE));
+        host = DEVICE(sabre);
+        qdev_prop_set_uint64(DEVICE(sabre), "special-base", PBM_SPECIAL_BASE);
+        qdev_prop_set_uint64(DEVICE(sabre), "mem-base", PBM_MEM_BASE);
+        qdev_prop_set_bit(DEVICE(sabre), "psycho", hwdef->psycho);
+        object_property_set_link(OBJECT(sabre), "iommu", OBJECT(iommu),
+                                 &error_abort);
+        sysbus_realize_and_unref(SYS_BUS_DEVICE(sabre), &error_fatal);
+
+        /* sabre_config */
+        sysbus_mmio_map(SYS_BUS_DEVICE(sabre), 0, PBM_SPECIAL_BASE);
+        /* PCI configuration space */
+        sysbus_mmio_map(SYS_BUS_DEVICE(sabre), 1, PBM_SPECIAL_BASE + 0x1000000ULL);
+        /* pci_ioport */
+        sysbus_mmio_map(SYS_BUS_DEVICE(sabre), 2, PBM_SPECIAL_BASE + 0x2000000ULL);
+
+        /* Wire up PCI interrupts to CPU */
+        for (i = 0; i < IVEC_MAX; i++) {
+            qdev_connect_gpio_out_named(DEVICE(sabre), "ivec-irq", i,
+                qdev_get_gpio_in_named(DEVICE(cpu), "ivec-irq", i));
+        }
+
+        pci_bus = PCI_HOST_BRIDGE(sabre)->bus;
+        if (hwdef->psycho) {
+            /* The on-board devices are on bus B, the bus A is free */
+            pci_busA = pci_bus;
+            pci_busB = sabre->busA;
+        } else {
+            pci_busA = pci_bridge_get_sec_bus(sabre->bridgeA);
+            pci_busB = pci_bridge_get_sec_bus(sabre->bridgeB);
+        }
     }
 
     /* Only in-built Simba APBs can exist on the root bus, slot 0 on busA is
        reserved (leaving no slots free after on-board devices) however slots
        0-3 are free on busB */
-    if (hwdef->psycho) {
+    if (hwdef->psycho || hwdef->schizo) {
         pci_bus_set_slot_reserved_mask(pci_busA, 0xffffffc0);
         pci_bus_set_slot_reserved_mask(pci_busB, 0xffffffc0);
     } else {
@@ -668,15 +744,15 @@ static void sun4uv_init(MemoryRegion *address_space_mem,
 
     /* Wire up "well-known" ISA IRQs to PBM legacy obio IRQs */
     qdev_connect_gpio_out_named(DEVICE(ebus), "isa-irq", 7,
-        qdev_get_gpio_in_named(DEVICE(sabre), "pbm-irq", OBIO_LPT_IRQ));
+        qdev_get_gpio_in_named(host, "pbm-irq", OBIO_LPT_IRQ));
     qdev_connect_gpio_out_named(DEVICE(ebus), "isa-irq", 6,
-        qdev_get_gpio_in_named(DEVICE(sabre), "pbm-irq", OBIO_FDD_IRQ));
+        qdev_get_gpio_in_named(host, "pbm-irq", OBIO_FDD_IRQ));
     qdev_connect_gpio_out_named(DEVICE(ebus), "isa-irq", 1,
-        qdev_get_gpio_in_named(DEVICE(sabre), "pbm-irq", OBIO_KBD_IRQ));
+        qdev_get_gpio_in_named(host, "pbm-irq", OBIO_KBD_IRQ));
     qdev_connect_gpio_out_named(DEVICE(ebus), "isa-irq", 12,
-        qdev_get_gpio_in_named(DEVICE(sabre), "pbm-irq", OBIO_MSE_IRQ));
+        qdev_get_gpio_in_named(host, "pbm-irq", OBIO_MSE_IRQ));
     qdev_connect_gpio_out_named(DEVICE(ebus), "isa-irq", 4,
-        qdev_get_gpio_in_named(DEVICE(sabre), "pbm-irq", OBIO_SER_IRQ));
+        qdev_get_gpio_in_named(host, "pbm-irq", OBIO_SER_IRQ));
 
     switch (vga_interface_type) {
     case VGA_STD:
@@ -757,6 +833,9 @@ static void sun4uv_init(MemoryRegion *address_space_mem,
     sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     memory_region_add_subregion(pci_address_space_io(ebus), BIOS_CFG_IOPORT,
                                 &FW_CFG_IO(dev)->comb_iomem);
+    if (hwdef->schizo) {
+        sun4u_firmware_window(hwdef->schizo, &FW_CFG_IO(dev)->comb_iomem);
+    }
 
     fw_cfg = FW_CFG(dev);
     fw_cfg_add_i16(fw_cfg, FW_CFG_NB_CPUS, (uint16_t)machine->smp.cpus);
@@ -787,7 +866,7 @@ static void sun4uv_init(MemoryRegion *address_space_mem,
      * Mark internal PCI busses as full so that the plugging of additional
      * PCI devices happens on the right bus that still has free slots:
      */
-    if (!hwdef->psycho) {
+    if (!hwdef->psycho && !hwdef->schizo) {
         qbus_mark_full(&pci_bus->qbus);
         qbus_mark_full(&pci_busA->qbus);
     }
@@ -853,6 +932,20 @@ static const struct hwdef hwdefs[] = {
         .console_serial_base = 0,
         .psycho = true,
     },
+    /* Sun4u with the host bridge of the Blade 1000 */
+    {
+        .machine_id = sun4u_id,
+        .prom_addr = 0x1fff0000000ULL,
+        .console_serial_base = 0,
+        .schizo = 0x8001,
+    },
+    /* Sun4u with the host bridge of the Blade 1500 */
+    {
+        .machine_id = sun4u_id,
+        .prom_addr = 0x1fff0000000ULL,
+        .console_serial_base = 0,
+        .schizo = 0xa801,
+    },
 };
 
 /* Sun4u hardware initialisation */
@@ -864,6 +957,16 @@ static void sun4u_init(MachineState *machine)
 static void sun4u_psycho_init(MachineState *machine)
 {
     sun4uv_init(get_system_memory(), machine, &hwdefs[2]);
+}
+
+static void sun4u_schizo_machine_init(MachineState *machine)
+{
+    sun4uv_init(get_system_memory(), machine, &hwdefs[3]);
+}
+
+static void sun4u_tomatillo_machine_init(MachineState *machine)
+{
+    sun4uv_init(get_system_memory(), machine, &hwdefs[4]);
 }
 
 /* Sun4v hardware initialisation */
@@ -924,6 +1027,38 @@ static const TypeInfo sun4u_psycho_type = {
     .class_init = sun4u_psycho_class_init,
 };
 
+static void sun4u_schizo_class_init(ObjectClass *oc, const void *data)
+{
+    MachineClass *mc = MACHINE_CLASS(oc);
+
+    mc->desc = "Sun4u platform with schizo host bridge";
+    mc->init = sun4u_schizo_machine_init;
+    mc->is_default = false;
+    mc->default_cpu_type = SPARC_CPU_TYPE_NAME("Sun-UltraSparc-III");
+}
+
+static const TypeInfo sun4u_schizo_type = {
+    .name = MACHINE_TYPE_NAME("sun4u-schizo"),
+    .parent = MACHINE_TYPE_NAME("sun4u"),
+    .class_init = sun4u_schizo_class_init,
+};
+
+static void sun4u_tomatillo_class_init(ObjectClass *oc, const void *data)
+{
+    MachineClass *mc = MACHINE_CLASS(oc);
+
+    mc->desc = "Sun4u platform with tomatillo host bridge";
+    mc->init = sun4u_tomatillo_machine_init;
+    mc->is_default = false;
+    mc->default_cpu_type = SPARC_CPU_TYPE_NAME("Sun-UltraSparc-IIIi");
+}
+
+static const TypeInfo sun4u_tomatillo_type = {
+    .name = MACHINE_TYPE_NAME("sun4u-tomatillo"),
+    .parent = MACHINE_TYPE_NAME("sun4u"),
+    .class_init = sun4u_tomatillo_class_init,
+};
+
 static void sun4v_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
@@ -954,6 +1089,8 @@ static void sun4u_register_types(void)
 
     type_register_static(&sun4u_type);
     type_register_static(&sun4u_psycho_type);
+    type_register_static(&sun4u_schizo_type);
+    type_register_static(&sun4u_tomatillo_type);
     type_register_static(&sun4v_type);
 }
 
