@@ -428,6 +428,14 @@ static void do_check_align(CPUSPARCState *env, target_ulong addr,
 }
 #endif
 
+#if !defined(TARGET_SPARC64) && !defined(CONFIG_USER_ONLY)
+/* The cache controller of a sun4d CPU is also in the memory of the system */
+static hwaddr sun4d_cc_addr(CPUState *cs, target_ulong addr)
+{
+    return 0xf00000000ULL | (hwaddr)cs->cpu_index << 27 | addr;
+}
+#endif
+
 #if !defined(TARGET_SPARC64) && !defined(CONFIG_USER_ONLY) &&   \
     defined(DEBUG_MXCC)
 static void dump_mxcc(CPUSPARCState *env)
@@ -699,6 +707,15 @@ uint64_t HELPER(ld_asi)(CPUSPARCState *env, target_ulong addr,
                               size);
             }
             break;
+        case 0x01f00000 ... 0x01f00fff: /* interrupts of sun4d */
+            {
+                uint8_t buf[8] = { };
+
+                address_space_read(cs->as, sun4d_cc_addr(cs, addr),
+                                   MEMTXATTRS_UNSPECIFIED, buf, size);
+                ret = ldn_be_p(buf, size);
+            }
+            break;
         default:
             qemu_log_mask(LOG_UNIMP,
                           "%08x: unimplemented address, size: %d\n", addr,
@@ -820,6 +837,9 @@ uint64_t HELPER(ld_asi)(CPUSPARCState *env, target_ulong addr,
         break;
     case 0x4b: /* SuperSPARC MMU Counter Breakpoint Status */
         ret = env->mmubpctrs;
+        break;
+    case ASI_M_VIKING_TMP1:
+        ret = env->viking_tmp1;
         break;
     case 0x4c: /* SuperSPARC MMU Breakpoint Action */
         ret = env->mmubpaction;
@@ -1011,6 +1031,16 @@ void HELPER(st_asi)(CPUSPARCState *env, target_ulong addr, uint64_t val,
                               size);
             }
             break;
+        case 0x01c00c00 ... 0x01c00c07: /* module reset, only sun4d */
+        case 0x01f00000 ... 0x01f00fff: /* interrupts of sun4d */
+            {
+                uint8_t buf[8];
+
+                stn_be_p(buf, size, val);
+                address_space_write(cs->as, sun4d_cc_addr(cs, addr),
+                                    MEMTXATTRS_UNSPECIFIED, buf, size);
+            }
+            break;
         default:
             qemu_log_mask(LOG_UNIMP,
                           "%08x: unimplemented address, size: %d\n", addr,
@@ -1185,6 +1215,9 @@ void HELPER(st_asi)(CPUSPARCState *env, target_ulong addr, uint64_t val,
         break;
     case 0x4b: /* SuperSPARC MMU Counter Breakpoint Status */
         env->mmubpctrs = val & 0x3;
+        break;
+    case ASI_M_VIKING_TMP1:
+        env->viking_tmp1 = val;
         break;
     case 0x4c: /* SuperSPARC MMU Breakpoint Action */
         env->mmubpaction = val & 0x1fff;

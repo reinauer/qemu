@@ -1972,8 +1972,24 @@ static void gen_swap_asi(DisasContext *dc, DisasASI *da,
                                da->mem_idx, da->memop | MO_ALIGN);
         break;
     default:
-        /* ??? Should be DAE_invalid_asi.  */
-        gen_exception(dc, TT_DATA_ACCESS);
+        /* Sun4d kernels do swapa [%g1] #ASI_M_CTL, %g2.  */
+        if (tb_cflags(dc->base.tb) & CF_PARALLEL) {
+            gen_helper_exit_atomic(tcg_env);
+        } else {
+            TCGv_i32 r_asi = tcg_constant_i32(da->asi);
+            TCGv_i32 r_mop = tcg_constant_i32(da->memop | MO_ALIGN);
+            TCGv_i64 s64 = tcg_temp_new_i64();
+            TCGv_i64 t64 = tcg_temp_new_i64();
+
+            save_state(dc);
+            tcg_gen_extu_tl_i64(s64, src);
+            gen_helper_ld_asi(t64, tcg_env, addr, r_asi, r_mop);
+            gen_helper_st_asi(tcg_env, addr, s64, r_asi, r_mop);
+            tcg_gen_trunc_i64_tl(dst, t64);
+
+            /* End the TB.  */
+            dc->npc = DYNAMIC_PC;
+        }
         break;
     }
 }

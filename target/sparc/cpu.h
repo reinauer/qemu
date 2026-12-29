@@ -503,6 +503,7 @@ struct CPUArchState {
     uint32_t mmuregs[32];
     uint64_t mxccdata[4];
     uint64_t mxccregs[8];
+    uint32_t viking_tmp1;
     uint32_t mmubpctrv, mmubpctrc, mmubpctrs;
     uint64_t mmubpaction;
     uint64_t mmubpregs[4];
