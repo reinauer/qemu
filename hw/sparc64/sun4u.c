@@ -603,6 +603,9 @@ static void sun4uv_init(MemoryRegion *address_space_mem,
 
     /* init CPUs */
     cpu = sparc64_cpu_devinit(machine->cpu_type, hwdef->prom_addr);
+    for (i = 1; i < machine->smp.cpus; i++) {
+        sparc64_cpu_devinit(machine->cpu_type, hwdef->prom_addr);
+    }
 
     /* IOMMU */
     iommu = qdev_new(TYPE_SUN4U_IOMMU);
@@ -856,7 +859,7 @@ static void sun4u_class_init(ObjectClass *oc, const void *data)
     mc->desc = "Sun4u platform";
     mc->init = sun4u_init;
     mc->block_default_type = IF_IDE;
-    mc->max_cpus = 1; /* XXX for now */
+    mc->max_cpus = 32;
     mc->is_default = true;
     mc->default_boot_order = "c";
     mc->default_cpu_type = SPARC_CPU_TYPE_NAME("TI-UltraSparc-IIi");

@@ -536,6 +536,8 @@ struct CPUArchState {
     /* Interrupt vector registers */
     uint64_t ivec_status;
     uint64_t ivec_data[3];
+    uint64_t ivec_out[3];
+    uint64_t ivec_dispatch;
     uint32_t softint;
 #define SOFTINT_TIMER   1
 #define SOFTINT_STIMER  (1 << 16)

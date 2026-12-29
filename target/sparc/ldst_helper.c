@@ -20,6 +20,7 @@
 #include "qemu/osdep.h"
 #include "qemu/log.h"
 #include "qemu/range.h"
+#include "qemu/main-loop.h"
 #include "cpu.h"
 #include "tcg/tcg.h"
 #include "exec/helper-proto.h"
@@ -1403,8 +1404,8 @@ uint64_t HELPER(ld_asi)(CPUSPARCState *env, target_ulong addr,
         /* These are always handled inline.  */
         g_assert_not_reached();
 
-    case ASI_UPA_CONFIG: /* UPA config */
-        /* XXX */
+    case ASI_UPA_CONFIG: /* UPA, Safari or JBUS config */
+        ret = (uint64_t)cs->cpu_index << 17;
         break;
     case ASI_LSU_CONTROL: /* LSU */
         ret = env->lsu;
@@ -1528,6 +1529,7 @@ uint64_t HELPER(ld_asi)(CPUSPARCState *env, target_ulong addr,
             break;
         }
     case ASI_INTR_DISPATCH_STAT: /* Interrupt dispatch, RO */
+        ret = env->ivec_dispatch;
         break;
     case ASI_INTR_RECEIVE: /* Interrupt data receive */
         ret = env->ivec_status;
@@ -1883,6 +1885,39 @@ void HELPER(st_asi)(CPUSPARCState *env, target_ulong addr, target_ulong val,
     case ASI_INTR_RECEIVE: /* Interrupt data receive */
         env->ivec_status = val & 0x20;
         return;
+#ifndef CONFIG_USER_ONLY
+    case ASI_INTR_W: /* Interrupt vector to another CPU */
+        switch (addr & 0x3fff) {
+        case 0x40:
+        case 0x50:
+        case 0x60:
+            env->ivec_out[((addr >> 4) & 7) - 4] = val;
+            return;
+        case 0x70:
+            {
+                CPUState *to = qemu_get_cpu((addr >> 14) & 0x1f);
+
+                /* 0: accepted, 2: refused */
+                env->ivec_dispatch = 2;
+                if (to) {
+                    CPUSPARCState *tenv = cpu_env(to);
+
+                    BQL_LOCK_GUARD();
+                    if (!(qatomic_read(&tenv->ivec_status) & 0x20)) {
+                        memcpy(tenv->ivec_data, env->ivec_out,
+                               sizeof(tenv->ivec_data));
+                        tenv->ivec_status |= 0x20;
+                        tenv->interrupt_index = TT_IVEC;
+                        to->halted = 0;
+                        env->ivec_dispatch = 0;
+                        cpu_interrupt(to, CPU_INTERRUPT_HARD);
+                    }
+                }
+                return;
+            }
+        }
+        return;
+#endif
     case ASI_SCRATCHPAD: /* UA2005 privileged scratchpad */
         if (unlikely((addr >= 0x20) && (addr < 0x30))) {
             /* Hyperprivileged access only */
