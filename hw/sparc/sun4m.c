@@ -94,6 +94,7 @@ struct sun4m_hwdef {
     hwaddr intctl_base, counter_base, nvram_base, ms_kb_base;
     hwaddr serial_base, fd_base;
     hwaddr afx_base, idreg_base, dma_base, esp_base, le_base;
+    hwaddr am7930_base;
     hwaddr tcx_base, cs_base, apc_base, aux1_base, aux2_base;
     hwaddr bpp_base, dbri_base, sx_base;
     struct {
@@ -1060,6 +1061,10 @@ static void sun4m_hw_init(MachineState *machine)
                              slavio_irq[5]);
     }
 
+    if (hwdef->am7930_base) {
+        sysbus_create_simple("am7930", hwdef->am7930_base, slavio_irq[17]);
+    }
+
     if (hwdef->dbri_base) {
         /* ISDN chip with attached CS4215 audio codec */
         /* prom space */
@@ -1234,6 +1239,7 @@ static void ss600mp_class_init(ObjectClass *oc, const void *data)
         .nvram_base   = 0xff1200000ULL,
         .counter_base = 0xff1300000ULL,
         .intctl_base  = 0xff1400000ULL,
+        .am7930_base  = 0xff1500000ULL,
         .dma_base     = 0xef0081000ULL,
         .esp_base     = 0xef0080000ULL,
         .le_base      = 0xef0060000ULL,

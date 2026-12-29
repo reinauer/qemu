@@ -41,6 +41,9 @@ config PCSPK
 config PL041
     bool
 
+config AM7930
+    bool
+
 config CS4231
     bool
 
