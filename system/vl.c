@@ -991,6 +991,16 @@ static const VGAInterfaceInfo vga_interfaces[VGA_TYPE_MAX] = {
         .name = "CG3 framebuffer",
         .class_names = { "cgthree" },
     },
+    [VGA_BW2] = {
+        .opt_name = "bw2",
+        .name = "Sun monochrome framebuffer",
+        .class_names = { "sunfb" },
+    },
+    [VGA_CG6] = {
+        .opt_name = "cg6",
+        .name = "Sun GX framebuffer",
+        .class_names = { "sunfb" },
+    },
 #ifdef CONFIG_XEN_BACKEND
     [VGA_XENFB] = {
         .opt_name = "xenfb",

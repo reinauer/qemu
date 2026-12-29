@@ -551,6 +551,27 @@ static void cg3_init(hwaddr addr, qemu_irq irq, int vram_size, int width,
     sysbus_connect_irq(s, 0, irq);
 }
 
+static void sunfb_init(hwaddr addr, qemu_irq irq, bool mono)
+{
+    DeviceState *dev = qdev_new("sunfb");
+    SysBusDevice *s = SYS_BUS_DEVICE(dev);
+
+    qdev_prop_set_uint16(dev, "width", graphic_width);
+    qdev_prop_set_uint16(dev, "height", graphic_height);
+    qdev_prop_set_bit(dev, "mono", mono);
+    sysbus_realize_and_unref(s, &error_fatal);
+
+    sysbus_mmio_map(s, 0, addr + 0x800000ULL);
+    if (mono) {
+        sysbus_mmio_map(s, 1, addr + 0x400000ULL);
+    } else {
+        sysbus_mmio_map(s, 1, addr + 0x200000ULL);
+        sysbus_mmio_map(s, 2, addr + 0x300000ULL);
+        sysbus_mmio_map(s, 3, addr + 0x700000ULL);
+    }
+    sysbus_connect_irq(s, 0, irq);
+}
+
 /* NCR89C100/MACIO Internal ID register */
 
 #define TYPE_MACIO_ID_REGISTER "macio_idreg"
@@ -913,6 +934,23 @@ static void sun4m_hw_init(MachineState *machine)
             /* sbus irq 5 */
             cg3_init(hwdef->tcx_base, slavio_irq[11], 0x00100000,
                      graphic_width, graphic_height, graphic_depth);
+            vga_interface_created = true;
+        } else if (vga_interface_type == VGA_BW2 ||
+                   vga_interface_type == VGA_CG6) {
+            bool mono = vga_interface_type == VGA_BW2;
+
+            if (!(graphic_width == 1152 && graphic_height == 900) &&
+                !(graphic_width == 1600 && graphic_height == 1280) &&
+                (mono || !(graphic_width == 1024 && graphic_height == 768)) &&
+                (mono || !(graphic_width == 1280 && graphic_height == 1024))) {
+                error_report("Unsupported resolution: %d x %d",
+                             graphic_width, graphic_height);
+                exit(1);
+            }
+            /* The card has no FCode ROM, and nothing answers there */
+            create_unimplemented_device("sunfb.prom", hwdef->tcx_base,
+                                        0x10000);
+            sunfb_init(hwdef->tcx_base, slavio_irq[11], mono);
             vga_interface_created = true;
         } else {
             /* If no display specified, default to TCX */

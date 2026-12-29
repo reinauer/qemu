@@ -4,6 +4,7 @@ config SUN4M
     depends on SPARC && !SPARC64
     imply TCX
     imply CG3
+    imply SUNFB
     select CS4231
     select ECCMEMCTL
     select EMPTY_SLOT
