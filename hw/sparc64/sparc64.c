@@ -45,31 +45,56 @@ static void cpu_kick_irq(SPARCCPU *cpu)
     qemu_cpu_kick(cs);
 }
 
+static void sparc64_cpu_raise_ivec(CPUSPARCState *env, uint64_t data)
+{
+    CPUState *cs = CPU(container_of(env, SPARCCPU, env));
+
+    cs->halted = 0;
+    env->interrupt_index = TT_IVEC;
+    env->ivec_status |= 0x20;
+    env->ivec_data[0] = data;
+    env->ivec_data[1] = 0;
+    env->ivec_data[2] = 0;
+    cpu_interrupt(cs, CPU_INTERRUPT_HARD);
+}
+
+/*
+ * The vector registers also receive what other CPUs send. A device must
+ * neither overwrite that nor take it back.
+ */
 void sparc64_cpu_set_ivec_irq(void *opaque, int irq, int level)
 {
     SPARCCPU *cpu = opaque;
     CPUSPARCState *env = &cpu->env;
-    CPUState *cs;
+    uint64_t data = (0x1f << 6) | irq;
 
     if (level) {
         if (!(env->ivec_status & 0x20)) {
             trace_sparc64_cpu_ivec_raise_irq(irq);
-            cs = CPU(cpu);
-            cs->halted = 0;
-            env->interrupt_index = TT_IVEC;
-            env->ivec_status |= 0x20;
-            env->ivec_data[0] = (0x1f << 6) | irq;
-            env->ivec_data[1] = 0;
-            env->ivec_data[2] = 0;
-            cpu_interrupt(cs, CPU_INTERRUPT_HARD);
+            sparc64_cpu_raise_ivec(env, data);
+        } else if (env->ivec_data[0] != data) {
+            env->ivec_pending = data;
         }
     } else {
-        if (env->ivec_status & 0x20) {
-            trace_sparc64_cpu_ivec_lower_irq(irq);
-            cs = CPU(cpu);
-            env->ivec_status &= ~0x20;
-            cpu_reset_interrupt(cs, CPU_INTERRUPT_HARD);
+        if (env->ivec_pending == data) {
+            env->ivec_pending = 0;
         }
+        if ((env->ivec_status & 0x20) && env->ivec_data[0] == data) {
+            trace_sparc64_cpu_ivec_lower_irq(irq);
+            env->ivec_status &= ~0x20;
+            cpu_reset_interrupt(CPU(cpu), CPU_INTERRUPT_HARD);
+        }
+    }
+}
+
+/* The CPU has taken a vector, and is ready for the next one */
+void sparc64_cpu_ivec_received(CPUSPARCState *env)
+{
+    uint64_t data = env->ivec_pending;
+
+    if (data && !(env->ivec_status & 0x20)) {
+        env->ivec_pending = 0;
+        sparc64_cpu_raise_ivec(env, data);
     }
 }
 

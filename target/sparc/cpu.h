@@ -538,6 +538,8 @@ struct CPUArchState {
     uint64_t ivec_data[3];
     uint64_t ivec_out[3];
     uint64_t ivec_dispatch;
+    /* Device interrupt that waits until the CPU has taken its last vector */
+    uint64_t ivec_pending;
     uint32_t softint;
 #define SOFTINT_TIMER   1
 #define SOFTINT_STIMER  (1 << 16)
@@ -633,6 +635,7 @@ int cpu_cwp_dec(CPUSPARCState *env1, int cwp);
 void cpu_set_cwp(CPUSPARCState *env1, int new_cwp);
 
 /* sun4m.c, sun4u.c */
+void sparc64_cpu_ivec_received(CPUSPARCState *env);
 void cpu_check_irqs(CPUSPARCState *env);
 
 #if defined (TARGET_SPARC64)
