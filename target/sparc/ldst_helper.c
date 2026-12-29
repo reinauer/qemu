@@ -145,6 +145,10 @@ static void replace_tlb_entry(SparcTLBEntry *tlb,
         }
     }
 
+    if (!cpu_has_43bit_pa(env)) {
+        /* These are not part of the physical address there */
+        tlb_tte &= ~(3ULL << 41);
+    }
     tlb->tag = tlb_tag;
     tlb->tte = tlb_tte;
 }
@@ -157,6 +161,16 @@ static void demap_tlb(SparcTLBEntry *tlb, target_ulong demap_addr,
     uint64_t context;
 
     int is_demap_context = (demap_addr >> 6) & 1;
+
+    if (cpu_has_43bit_pa(env1) && ((demap_addr >> 6) & 3) == 2) {
+        /* demap all: what is not locked */
+        for (i = 0; i < 64; i++) {
+            if (TTE_IS_VALID(tlb[i].tte) && !TTE_IS_LOCKED(tlb[i].tte)) {
+                replace_tlb_entry(&tlb[i], 0, 0, env1);
+            }
+        }
+        return;
+    }
 
     /* demap context */
     switch ((demap_addr >> 4) & 3) {
@@ -227,6 +241,47 @@ static uint64_t sun4v_tte_to_sun4u(CPUSPARCState *env, uint64_t tag,
     sun4u_tte |= CONVERT_BIT(sun4v_tte, TTE_PRIV_BIT_UA2005, TTE_PRIV_BIT);
     sun4u_tte |= CONVERT_BIT(sun4v_tte, TTE_LOCKED_BIT_UA2005, TTE_LOCKED_BIT);
     return sun4u_tte;
+}
+
+/* The cache diagnostics of UltraSPARC III: they read 0, and ignore writes */
+static bool is_us3_cache_asi(CPUSPARCState *env, int asi)
+{
+    if (!cpu_has_43bit_pa(env)) {
+        return false;
+    }
+    switch (asi) {
+    case ASI_PCACHE_DATA_STATUS:
+    case ASI_PCACHE_DATA:
+    case ASI_PCACHE_TAG:
+    case ASI_PCACHE_SNOOP_TAG:
+    case ASI_WCACHE_VALID_BITS:
+    case ASI_WCACHE_DATA:
+    case ASI_WCACHE_TAG:
+    case ASI_WCACHE_SNOOP_TAG:
+    case ASI_DCACHE_INVALIDATE:
+    case ASI_DCACHE_UTAG:
+    case ASI_DCACHE_SNOOP_TAG:
+    case ASI_IC_STAG:
+    case ASI_MCU_CTRL_REG:
+    case ASI_EC_DATA:
+    case ASI_EC_CTRL:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/*
+ * The entry for a diagnostic access, or -1. UltraSPARC III has more than one
+ * TLB. The first one is for locked entries, and shows our 64 entries here. The
+ * others look empty.
+ */
+static int ultrasparc_tlb_index(CPUSPARCState *env, target_ulong addr)
+{
+    if (cpu_has_43bit_pa(env) && ((addr >> 16) & 3) != 0) {
+        return -1;
+    }
+    return (addr >> 3) & 0x3f;
 }
 
 static void replace_tlb_1bit_lru(SparcTLBEntry *tlb,
@@ -1429,8 +1484,11 @@ uint64_t HELPER(ld_asi)(CPUSPARCState *env, target_ulong addr,
                 ret = env->immu.tag_access;
                 break;
             default:
-                sparc_raise_mmu_fault(cs, addr, false, false, 1, size, GETPC());
                 ret = 0;
+                if (cpu_has_43bit_pa(env) && reg <= 11) {
+                    break;      /* TSB extensions */
+                }
+                sparc_raise_mmu_fault(cs, addr, false, false, 1, size, GETPC());
             }
             break;
         }
@@ -1450,16 +1508,16 @@ uint64_t HELPER(ld_asi)(CPUSPARCState *env, target_ulong addr,
         }
     case ASI_ITLB_DATA_ACCESS: /* I-MMU data access */
         {
-            int reg = (addr >> 3) & 0x3f;
+            int reg = ultrasparc_tlb_index(env, addr);
 
-            ret = env->itlb[reg].tte;
+            ret = reg < 0 ? 0 : env->itlb[reg].tte;
             break;
         }
     case ASI_ITLB_TAG_READ: /* I-MMU tag read */
         {
-            int reg = (addr >> 3) & 0x3f;
+            int reg = ultrasparc_tlb_index(env, addr);
 
-            ret = env->itlb[reg].tag;
+            ret = reg < 0 ? 0 : env->itlb[reg].tag;
             break;
         }
     case ASI_DMMU: /* D-MMU regs */
@@ -1495,8 +1553,11 @@ uint64_t HELPER(ld_asi)(CPUSPARCState *env, target_ulong addr,
                 ret = env->dmmu.physical_watchpoint;
                 break;
             default:
-                sparc_raise_mmu_fault(cs, addr, false, false, 1, size, GETPC());
                 ret = 0;
+                if (cpu_has_43bit_pa(env) && reg <= 11) {
+                    break;      /* TSB extensions */
+                }
+                sparc_raise_mmu_fault(cs, addr, false, false, 1, size, GETPC());
             }
             break;
         }
@@ -1516,16 +1577,16 @@ uint64_t HELPER(ld_asi)(CPUSPARCState *env, target_ulong addr,
         }
     case ASI_DTLB_DATA_ACCESS: /* D-MMU data access */
         {
-            int reg = (addr >> 3) & 0x3f;
+            int reg = ultrasparc_tlb_index(env, addr);
 
-            ret = env->dtlb[reg].tte;
+            ret = reg < 0 ? 0 : env->dtlb[reg].tte;
             break;
         }
     case ASI_DTLB_TAG_READ: /* D-MMU tag read */
         {
-            int reg = (addr >> 3) & 0x3f;
+            int reg = ultrasparc_tlb_index(env, addr);
 
-            ret = env->dtlb[reg].tag;
+            ret = reg < 0 ? 0 : env->dtlb[reg].tag;
             break;
         }
     case ASI_INTR_DISPATCH_STAT: /* Interrupt dispatch, RO */
@@ -1586,6 +1647,9 @@ uint64_t HELPER(ld_asi)(CPUSPARCState *env, target_ulong addr,
     case ASI_DMMU_DEMAP:          /* D-MMU demap, WO */
     case ASI_INTR_W:              /* Interrupt vector, WO */
     default:
+        if (is_us3_cache_asi(env, asi)) {
+            break;
+        }
         sparc_raise_mmu_fault(cs, addr, false, false, 1, size, GETPC());
         ret = 0;
         break;
@@ -1760,6 +1824,9 @@ void HELPER(st_asi)(CPUSPARCState *env, target_ulong addr, target_ulong val,
             case 8:
                 return;
             default:
+                if (cpu_has_43bit_pa(env) && reg <= 11) {
+                    return;     /* TSB extensions */
+                }
                 sparc_raise_mmu_fault(cs, addr, true, false, 1, size, GETPC());
                 break;
             }
@@ -1784,10 +1851,10 @@ void HELPER(st_asi)(CPUSPARCState *env, target_ulong addr, target_ulong val,
         {
             /* TODO: auto demap */
 
-            unsigned int i = (addr >> 3) & 0x3f;
+            int i = ultrasparc_tlb_index(env, addr);
 
             /* ignore real translation entries */
-            if (!(addr & TLB_UST1_IS_REAL_BIT)) {
+            if (i >= 0 && !(addr & TLB_UST1_IS_REAL_BIT)) {
                 replace_tlb_entry(&env->itlb[i], env->immu.tag_access,
                                   sun4v_tte_to_sun4u(env, addr, val), env);
             }
@@ -1844,6 +1911,9 @@ void HELPER(st_asi)(CPUSPARCState *env, target_ulong addr, target_ulong val,
                 env->dmmu.physical_watchpoint = val;
                 break;
             default:
+                if (cpu_has_43bit_pa(env) && reg <= 11) {
+                    return;     /* TSB extensions */
+                }
                 sparc_raise_mmu_fault(cs, addr, true, false, 1, size, GETPC());
                 break;
             }
@@ -1866,10 +1936,10 @@ void HELPER(st_asi)(CPUSPARCState *env, target_ulong addr, target_ulong val,
       return;
     case ASI_DTLB_DATA_ACCESS: /* D-MMU data access */
         {
-            unsigned int i = (addr >> 3) & 0x3f;
+            int i = ultrasparc_tlb_index(env, addr);
 
             /* ignore real translation entries */
-            if (!(addr & TLB_UST1_IS_REAL_BIT)) {
+            if (i >= 0 && !(addr & TLB_UST1_IS_REAL_BIT)) {
                 replace_tlb_entry(&env->dtlb[i], env->dmmu.tag_access,
                                   sun4v_tte_to_sun4u(env, addr, val), env);
             }
@@ -1985,6 +2055,9 @@ void HELPER(st_asi)(CPUSPARCState *env, target_ulong addr, target_ulong val,
     case ASI_PNFL: /* Primary no-fault LE, RO */
     case ASI_SNFL: /* Secondary no-fault LE, RO */
     default:
+        if (is_us3_cache_asi(env, asi)) {
+            return;
+        }
         sparc_raise_mmu_fault(cs, addr, true, false, 1, size, GETPC());
         return;
     illegal_insn:

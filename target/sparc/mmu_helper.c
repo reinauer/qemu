@@ -491,8 +491,13 @@ int sparc_cpu_memory_rw_debug(CPUState *cs, vaddr address,
 #else /* !TARGET_SPARC64 */
 
 /* 41 bit physical address space */
-static inline hwaddr ultrasparc_truncate_physical(uint64_t x)
+/* UltraSPARC III and later have 43 bits, the older ones 41 */
+static inline hwaddr ultrasparc_truncate_physical(CPUSPARCState *env,
+                                                  uint64_t x)
 {
+    if (cpu_has_43bit_pa(env)) {
+        return x & 0x7ffffffffffULL;
+    }
     return x & 0x1ffffffffffULL;
 }
 
@@ -514,7 +519,7 @@ static inline int ultrasparc_tag_match(SparcTLBEntry *tlb,
         (TTE_IS_GLOBAL(tlb->tte) || tlb_compare_context(tlb, context))
         && compare_masked(address, tlb->tag, mask)) {
         /* decode physical address */
-        *physical = ((tlb->tte & mask) | (address & ~mask)) & 0x1ffffffe000ULL;
+        *physical = ((tlb->tte & mask) | (address & ~mask)) & 0x7ffffffe000ULL;
         return 1;
     }
 
@@ -763,7 +768,7 @@ static int get_physical_address(CPUSPARCState *env, CPUTLBEntryFull *full,
     }
 
     if (mmu_idx == MMU_PHYS_IDX) {
-        full->phys_addr = ultrasparc_truncate_physical(address);
+        full->phys_addr = ultrasparc_truncate_physical(env, address);
         full->prot = PAGE_READ | PAGE_WRITE | PAGE_EXEC;
         return 0;
     }

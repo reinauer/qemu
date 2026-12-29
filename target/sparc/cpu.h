@@ -271,7 +271,8 @@ enum {
 #define TTE_VALID_BIT       (1ULL << 63)
 #define TTE_NFO_BIT         (1ULL << 60)
 #define TTE_IE_BIT          (1ULL << 59)
-#define TTE_USED_BIT        (1ULL << 41)
+/* Diagnostic bit of UltraSPARC I and II, reserved in III: not part of the PA */
+#define TTE_USED_BIT        (1ULL << 47)
 #define TTE_LOCKED_BIT      (1ULL <<  6)
 #define TTE_SIDEEFFECT_BIT  (1ULL <<  3)
 #define TTE_PRIV_BIT        (1ULL <<  2)
@@ -686,6 +687,14 @@ hwaddr cpu_get_phys_page_nofault(CPUSPARCState *env, target_ulong addr,
 #endif
 
 #if defined (TARGET_SPARC64)
+/* UltraSPARC III, III+, IIIi, IV and IV+: implementation 0x14 to 0x19 */
+static inline bool cpu_has_43bit_pa(CPUSPARCState *env)
+{
+    unsigned int impl = (env->def.iu_version >> 32) & 0xffff;
+
+    return impl >= 0x14 && impl <= 0x19;
+}
+
 static inline int cpu_has_hypervisor(const CPUSPARCState *env1)
 {
     return env1->def.features & CPU_FEATURE_HYPV;

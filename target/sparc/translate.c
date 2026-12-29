@@ -54,6 +54,7 @@
 # define gen_helper_retry(E)                    qemu_build_not_reached()
 # define gen_helper_saved(E)                    qemu_build_not_reached()
 # define gen_helper_set_softint(E, S)           qemu_build_not_reached()
+# define gen_helper_sir(E)                      qemu_build_not_reached()
 # define gen_helper_tick_get_count(D, E, T, C)  qemu_build_not_reached()
 # define gen_helper_tick_set_count(P, S)        qemu_build_not_reached()
 # define gen_helper_tick_set_limit(P, S)        qemu_build_not_reached()
@@ -3020,6 +3021,54 @@ static TCGv do_rdgsr(DisasContext *dc, TCGv dst)
 }
 
 TRANS(RDGSR, 64, do_rd_special, true, a->rd, do_rdgsr)
+
+/*
+ * Performance counters and dispatch control of UltraSPARC III: the counters
+ * stand still, and the control registers have no effect.
+ */
+static bool avail_US3(DisasContext *dc)
+{
+#ifdef TARGET_SPARC64
+    unsigned int impl = (dc->def->iu_version >> 32) & 0xffff;
+
+    return impl >= 0x14 && impl <= 0x19 && supervisor(dc);
+#else
+    return false;
+#endif
+}
+
+static bool do_rd_us3(DisasContext *dc, int rd)
+{
+    if (!avail_US3(dc)) {
+        return false;
+    }
+    gen_store_gpr(dc, rd, tcg_constant_tl(0));
+    return advance_pc(dc);
+}
+
+static bool do_wr_us3(DisasContext *dc)
+{
+    return avail_US3(dc) && advance_pc(dc);
+}
+
+TRANS(RDPCR, 64, do_rd_us3, a->rd)
+TRANS(RDPIC_us3, 64, do_rd_us3, a->rd)
+TRANS(RDDCR, 64, do_rd_us3, a->rd)
+TRANS(WRPCR_us3, 64, do_wr_us3)
+TRANS(WRPIC_us3, 64, do_wr_us3)
+TRANS(WRDCR, 64, do_wr_us3)
+
+/* Software-initiated reset. Does nothing for a program without privileges. */
+static bool do_sir(DisasContext *dc)
+{
+    if (supervisor(dc)) {
+        save_state(dc);
+        gen_helper_sir(tcg_env);
+    }
+    return advance_pc(dc);
+}
+
+TRANS(SIR, 64, do_sir)
 
 static TCGv do_rdsoftint(DisasContext *dc, TCGv dst)
 {

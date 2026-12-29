@@ -18,6 +18,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "system/runstate.h"
 #include "cpu.h"
 #include "qemu/timer.h"
 #include "qemu/host-utils.h"
@@ -201,6 +202,21 @@ target_ulong HELPER(tsubcctv)(CPUSPARCState *env, target_ulong src1,
  tag_overflow:
     cpu_raise_exception_ra(env, TT_TOVF, GETPC());
 }
+
+#ifdef TARGET_SPARC64
+/* A reset of the CPU alone is not modelled: the whole machine starts again */
+void HELPER(sir)(CPUSPARCState *env)
+{
+#ifndef CONFIG_USER_ONLY
+    CPUState *cs = env_cpu(env);
+
+    qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
+    cs->halted = 1;
+    cs->exception_index = EXCP_HLT;
+    cpu_loop_exit(cs);
+#endif
+}
+#endif
 
 #ifndef TARGET_SPARC64
 void HELPER(power_down)(CPUSPARCState *env)
