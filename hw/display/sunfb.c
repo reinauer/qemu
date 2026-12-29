@@ -214,6 +214,8 @@ static void sunfb_reset(DeviceState *dev)
     memset(s->palette, 0, sizeof(s->palette));
     memset(s->dac_regs, 0, sizeof(s->dac_regs));
     s->fhc_regs[0] = 0x63000000 | s->rev << 20 | res << 11;
+    /* The card has been set up, so the sync signals are on */
+    s->fhc_regs[0x1818 >> 2] = 0x80;
 }
 
 static void sunfb_realize(DeviceState *dev, Error **errp)
