@@ -47,6 +47,8 @@
 #include "hw/nvram/chrp_nvram.h"
 #include "hw/nvram/fw_cfg.h"
 #include "hw/char/escc.h"
+#include "hw/char/serial-mm.h"
+#include "hw/input/i8042.h"
 #include "hw/misc/empty_slot.h"
 #include "hw/misc/unimp.h"
 #include "hw/core/irq.h"
@@ -93,6 +95,7 @@ struct sun4m_hwdef {
     hwaddr iommu_base, iommu_pad_base, iommu_pad_len, slavio_base;
     hwaddr intctl_base, counter_base, nvram_base, ms_kb_base;
     hwaddr serial_base, fd_base;
+    hwaddr su_base, i8042_base;
     hwaddr afx_base, idreg_base, dma_base, esp_base, le_base;
     hwaddr am7930_base;
     hwaddr tcx_base, cs_base, apc_base, aux1_base, aux2_base;
@@ -331,8 +334,10 @@ static void *sparc32_dma_init(hwaddr dma_base,
 
     sysbus_mmio_map(SYS_BUS_DEVICE(dma), 0, dma_base);
 
-    sysbus_mmio_map(SYS_BUS_DEVICE(esp), 0, esp_base);
-    scsi_bus_legacy_handle_cmdline(&esp->esp.bus);
+    if (esp_base) {
+        sysbus_mmio_map(SYS_BUS_DEVICE(esp), 0, esp_base);
+        scsi_bus_legacy_handle_cmdline(&esp->esp.bus);
+    }
 
     sysbus_mmio_map(SYS_BUS_DEVICE(lance), 0, le_base);
 
@@ -824,6 +829,83 @@ static void dummy_fdc_tc(void *opaque, int irq, int level)
 {
 }
 
+/* The serial port and the PS/2 connectors of the JavaStation-1 */
+static void js1_serial_init(const struct sun4m_hwdef *hwdef, qemu_irq irq)
+{
+    DeviceState *dev, *orgate;
+    SysBusDevice *s;
+
+    orgate = qdev_new(TYPE_OR_IRQ);
+    object_property_set_int(OBJECT(orgate), "num-lines", 3, &error_fatal);
+    qdev_realize_and_unref(orgate, NULL, &error_fatal);
+    qdev_connect_gpio_out(orgate, 0, irq);
+
+    serial_mm_init(get_system_memory(), hwdef->su_base, 0,
+                   qdev_get_gpio_in(orgate, 0), 115200, serial_hd(0),
+                   DEVICE_BIG_ENDIAN);
+
+    dev = qdev_new(TYPE_I8042_MMIO);
+    qdev_prop_set_uint64(dev, "mask", 4);
+    qdev_prop_set_uint32(dev, "size", 8);
+    s = SYS_BUS_DEVICE(dev);
+    sysbus_realize_and_unref(s, &error_fatal);
+    sysbus_mmio_map(s, 0, hwdef->i8042_base);
+    qdev_connect_gpio_out(dev, 0, qdev_get_gpio_in(orgate, 1));
+    qdev_connect_gpio_out(dev, 1, qdev_get_gpio_in(orgate, 2));
+}
+
+static void escc_init_all(MachineState *machine,
+                          const struct sun4m_hwdef *hwdef,
+                          qemu_irq *slavio_irq)
+{
+    DeviceState *dev, *ms_kb_orgate, *serial_orgate;
+    SysBusDevice *s;
+
+    /* Slavio TTYA (base+4, Linux ttyS0) is the first QEMU serial device
+       Slavio TTYB (base+0, Linux ttyS1) is the second QEMU serial device */
+    dev = qdev_new(TYPE_ESCC);
+    qdev_prop_set_uint32(dev, "disabled", !machine->enable_graphics);
+    qdev_prop_set_uint32(dev, "frequency", ESCC_CLOCK);
+    qdev_prop_set_uint32(dev, "it_shift", 1);
+    qdev_prop_set_chr(dev, "chrB", NULL);
+    qdev_prop_set_chr(dev, "chrA", NULL);
+    qdev_prop_set_uint32(dev, "chnBtype", escc_mouse);
+    qdev_prop_set_uint32(dev, "chnAtype", escc_kbd);
+    s = SYS_BUS_DEVICE(dev);
+    sysbus_realize_and_unref(s, &error_fatal);
+    sysbus_mmio_map(s, 0, hwdef->ms_kb_base);
+
+    /* Logically OR both its IRQs together */
+    ms_kb_orgate = qdev_new(TYPE_OR_IRQ);
+    object_property_set_int(OBJECT(ms_kb_orgate), "num-lines", 2, &error_fatal);
+    qdev_realize_and_unref(ms_kb_orgate, NULL, &error_fatal);
+    sysbus_connect_irq(s, 0, qdev_get_gpio_in(ms_kb_orgate, 0));
+    sysbus_connect_irq(s, 1, qdev_get_gpio_in(ms_kb_orgate, 1));
+    qdev_connect_gpio_out(ms_kb_orgate, 0, slavio_irq[14]);
+
+    dev = qdev_new(TYPE_ESCC);
+    qdev_prop_set_uint32(dev, "disabled", 0);
+    qdev_prop_set_uint32(dev, "frequency", ESCC_CLOCK);
+    qdev_prop_set_uint32(dev, "it_shift", 1);
+    qdev_prop_set_chr(dev, "chrB", serial_hd(1));
+    qdev_prop_set_chr(dev, "chrA", serial_hd(0));
+    qdev_prop_set_uint32(dev, "chnBtype", escc_serial);
+    qdev_prop_set_uint32(dev, "chnAtype", escc_serial);
+
+    s = SYS_BUS_DEVICE(dev);
+    sysbus_realize_and_unref(s, &error_fatal);
+    sysbus_mmio_map(s, 0, hwdef->serial_base);
+
+    /* Logically OR both its IRQs together */
+    serial_orgate = qdev_new(TYPE_OR_IRQ);
+    object_property_set_int(OBJECT(serial_orgate), "num-lines", 2,
+                            &error_fatal);
+    qdev_realize_and_unref(serial_orgate, NULL, &error_fatal);
+    sysbus_connect_irq(s, 0, qdev_get_gpio_in(serial_orgate, 0));
+    sysbus_connect_irq(s, 1, qdev_get_gpio_in(serial_orgate, 1));
+    qdev_connect_gpio_out(serial_orgate, 0, slavio_irq[15]);
+}
+
 static void sun4m_hw_init(MachineState *machine)
 {
     const struct sun4m_hwdef *hwdef = SUN4M_MACHINE_GET_CLASS(machine)->hwdef;
@@ -836,7 +918,7 @@ static void sun4m_hw_init(MachineState *machine)
     uint32_t initrd_size;
     DriveInfo *fd[MAX_FD];
     FWCfgState *fw_cfg;
-    DeviceState *dev, *ms_kb_orgate, *serial_orgate;
+    DeviceState *dev;
     DeviceState *cpus[MAX_CPUS];
     SysBusDevice *s;
     unsigned int smp_cpus = machine->smp.cpus;
@@ -995,49 +1077,11 @@ static void sun4m_hw_init(MachineState *machine)
 
     slavio_timer_init_all(hwdef->counter_base, slavio_irq[19], slavio_cpu_irq, smp_cpus);
 
-    /* Slavio TTYA (base+4, Linux ttyS0) is the first QEMU serial device
-       Slavio TTYB (base+0, Linux ttyS1) is the second QEMU serial device */
-    dev = qdev_new(TYPE_ESCC);
-    qdev_prop_set_uint32(dev, "disabled", !machine->enable_graphics);
-    qdev_prop_set_uint32(dev, "frequency", ESCC_CLOCK);
-    qdev_prop_set_uint32(dev, "it_shift", 1);
-    qdev_prop_set_chr(dev, "chrB", NULL);
-    qdev_prop_set_chr(dev, "chrA", NULL);
-    qdev_prop_set_uint32(dev, "chnBtype", escc_mouse);
-    qdev_prop_set_uint32(dev, "chnAtype", escc_kbd);
-    s = SYS_BUS_DEVICE(dev);
-    sysbus_realize_and_unref(s, &error_fatal);
-    sysbus_mmio_map(s, 0, hwdef->ms_kb_base);
-
-    /* Logically OR both its IRQs together */
-    ms_kb_orgate = qdev_new(TYPE_OR_IRQ);
-    object_property_set_int(OBJECT(ms_kb_orgate), "num-lines", 2, &error_fatal);
-    qdev_realize_and_unref(ms_kb_orgate, NULL, &error_fatal);
-    sysbus_connect_irq(s, 0, qdev_get_gpio_in(ms_kb_orgate, 0));
-    sysbus_connect_irq(s, 1, qdev_get_gpio_in(ms_kb_orgate, 1));
-    qdev_connect_gpio_out(ms_kb_orgate, 0, slavio_irq[14]);
-
-    dev = qdev_new(TYPE_ESCC);
-    qdev_prop_set_uint32(dev, "disabled", 0);
-    qdev_prop_set_uint32(dev, "frequency", ESCC_CLOCK);
-    qdev_prop_set_uint32(dev, "it_shift", 1);
-    qdev_prop_set_chr(dev, "chrB", serial_hd(1));
-    qdev_prop_set_chr(dev, "chrA", serial_hd(0));
-    qdev_prop_set_uint32(dev, "chnBtype", escc_serial);
-    qdev_prop_set_uint32(dev, "chnAtype", escc_serial);
-
-    s = SYS_BUS_DEVICE(dev);
-    sysbus_realize_and_unref(s, &error_fatal);
-    sysbus_mmio_map(s, 0, hwdef->serial_base);
-
-    /* Logically OR both its IRQs together */
-    serial_orgate = qdev_new(TYPE_OR_IRQ);
-    object_property_set_int(OBJECT(serial_orgate), "num-lines", 2,
-                            &error_fatal);
-    qdev_realize_and_unref(serial_orgate, NULL, &error_fatal);
-    sysbus_connect_irq(s, 0, qdev_get_gpio_in(serial_orgate, 0));
-    sysbus_connect_irq(s, 1, qdev_get_gpio_in(serial_orgate, 1));
-    qdev_connect_gpio_out(serial_orgate, 0, slavio_irq[15]);
+    if (hwdef->su_base) {
+        js1_serial_init(hwdef, slavio_irq[17]);
+    } else {
+        escc_init_all(machine, hwdef, slavio_irq);
+    }
 
     if (hwdef->apc_base) {
         apc_init(hwdef->apc_base, qemu_allocate_irq(cpu_halt_signal, NULL, 0));
@@ -1138,6 +1182,7 @@ enum {
     ss4_id,
     scls_id,
     sbook_id,
+    js1_id,
     ss10_id = 64,
     ss20_id,
     ss600mp_id,
@@ -1409,6 +1454,35 @@ static void ss4_class_init(ObjectClass *oc, const void *data)
     smc->hwdef = &ss4_hwdef;
 }
 
+static void js1_class_init(ObjectClass *oc, const void *data)
+{
+    MachineClass *mc = MACHINE_CLASS(oc);
+    Sun4mMachineClass *smc = SUN4M_MACHINE_CLASS(mc);
+    static const struct sun4m_hwdef js1_hwdef = {
+        .iommu_base   = 0x10000000,
+        .tcx_base     = 0x50000000,
+        .cs_base      = 0x6c000000,
+        .slavio_base  = 0x70000000,
+        .i8042_base   = 0x71300060,
+        .su_base      = 0x713002f8,
+        .nvram_base   = 0x71200000,
+        .counter_base = 0x71d00000,
+        .intctl_base  = 0x71e00000,
+        .dma_base     = 0x78400000,
+        .le_base      = 0x78c00000,
+        .aux1_base    = 0x71900000,
+        .nvram_machine_id = 0x80,
+        .machine_id = js1_id,
+        .iommu_version = 0x05000000,
+        .max_mem = 0x4000000,
+    };
+
+    mc->desc = "Sun4m platform, JavaStation-1 (needs a firmware image)";
+    mc->default_cpu_type = SPARC_CPU_TYPE_NAME("Fujitsu-MB86904");
+    mc->default_ram_size = 64 * MiB;
+    smc->hwdef = &js1_hwdef;
+}
+
 static void scls_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
@@ -1502,6 +1576,10 @@ static const TypeInfo sun4m_machine_types[] = {
         .name           = MACHINE_TYPE_NAME("SS-4"),
         .parent         = TYPE_SUN4M_MACHINE,
         .class_init     = ss4_class_init,
+    }, {
+        .name           = MACHINE_TYPE_NAME("JavaStation-1"),
+        .parent         = TYPE_SUN4M_MACHINE,
+        .class_init     = js1_class_init,
     }, {
         .name           = MACHINE_TYPE_NAME("SPARCClassic"),
         .parent         = TYPE_SUN4M_MACHINE,

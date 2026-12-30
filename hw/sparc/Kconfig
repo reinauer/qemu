@@ -18,7 +18,10 @@ config SUN4M
     select M48T59
     select STP2000
     select CHRP_NVRAM
+    select ISA_BUS
     select OR_IRQ
+    select PCKBD
+    select SERIAL_MM
 
 config LEON3
     bool
